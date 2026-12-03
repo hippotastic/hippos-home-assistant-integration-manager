@@ -24,6 +24,7 @@ from homeassistant.components.marketplace.utils.storage import (
     async_load_from_storage,
     get_storage_for_key,
 )
+from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.components.update import UpdateEntityFeature, websocket_release_notes
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -33,6 +34,7 @@ from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
     SOURCE_USER,
 )
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.core import Context, CoreState, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
@@ -203,7 +205,8 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertTrue(await async_setup_component(self.hass, "repairs", {}))
         registry = ir.async_get(self.hass)
         issue_id = f"restart_{TARGET}"
-        flow = self.hass.data["repairs"]["flow_manager"]
+        flow = repairs_flow_manager(self.hass)
+        self.assertIsNotNone(flow)
         context = {"issue_id": issue_id}
         # Exercise the real Core restart service without stopping the test instance.
         stop = AsyncMock()
@@ -344,7 +347,10 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
             websocket_release_notes(self.hass, Mock(user=user), message)
         websocket_release_notes(self.hass, connection, message)
         await self.hass.async_block_till_done()
-        connection.send_result.assert_called_once_with(1, notes)
+        if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 12):
+            connection.send_result.assert_called_once_with(1, {"release_notes": notes, "messages": []})
+        else:
+            connection.send_result.assert_called_once_with(1, notes)
         self.assertEqual(
             (self.repository_id.await_count, self.latest.await_count, self.archive.await_count),
             requests,
