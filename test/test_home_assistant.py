@@ -48,7 +48,7 @@ from custom_components.hippos_home_assistant_integration_manager import config_f
 from custom_components.hippos_home_assistant_integration_manager.archive import read_packages
 from custom_components.hippos_home_assistant_integration_manager.const import CONF_MARKETPLACE_TAKEOVER, DOMAIN
 from custom_components.hippos_home_assistant_integration_manager.github import GitHub
-from custom_components.hippos_home_assistant_integration_manager.models import ManagerError
+from custom_components.hippos_home_assistant_integration_manager.models import ManagerError, Revision
 
 from fixtures import DOMAIN as TARGET, FIRST, REPOSITORY, REPOSITORY_ID, SECOND, TOKEN, make_archive
 
@@ -269,7 +269,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         registry = ir.async_get(self.hass)
         issue_id = f"restart_{TARGET}"
         original_issue = registry.issues[(DOMAIN, issue_id)]
-        updates = er.async_get(self.hass).async_get_entity_id("update", DOMAIN, TARGET)
+        updates = er.async_get(self.hass).async_get_entity_id("update", DOMAIN, f"repo_{REPOSITORY_ID}")
         self.assertIsNotNone(updates)
         self.assertEqual(self.hass.states.get(updates).state, "off")
         self.assertEqual(self.hass.states.get(updates).attributes["installed_version"], FIRST.version)
@@ -314,7 +314,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         result = await options.async_configure(result["flow_id"], {"confirm": True})
         self.assertEqual(result["reason"], "rolled_back")
         self.assertEqual(self.archive.await_count, requests_before)
-        self.assertTrue(coordinator.data.installed.paused)
+        self.assertTrue(coordinator.data.paused)
         self.assertEqual((self.target / "blueprints/automation/example.yaml").read_text(), "1.0.0")
         restored_issue = registry.issues[(DOMAIN, issue_id)]
         self.assertGreater(restored_issue.created, issue.created)
@@ -328,7 +328,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
 
     async def test_release_notes_use_home_assistant_update_api(self):
         entry = await self._configure()
-        updates = er.async_get(self.hass).async_get_entity_id("update", DOMAIN, TARGET)
+        updates = er.async_get(self.hass).async_get_entity_id("update", DOMAIN, f"repo_{REPOSITORY_ID}")
         admin = await self.hass.auth.async_create_user("Admin", group_ids=[GROUP_ID_ADMIN])
         user = await self.hass.auth.async_create_user("User", group_ids=[GROUP_ID_USER])
         connection = Mock(user=admin)
@@ -459,16 +459,16 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertNotIn(repository.data.id, self.market.common.custom_repositories)
         managed = self.hass.config_entries.async_get_entry(managed.entry_id)
         self.assertIs(managed.state, ConfigEntryState.LOADED, managed.reason)
-        self.assertIsNone(managed.runtime_data.data.installed.sha)
+        self.assertIsNone(managed.runtime_data.data.installed[TARGET].sha)
         self.assertEqual(managed.runtime_data.data.candidate, SECOND)
         self.assertNotIn(CONF_MARKETPLACE_TAKEOVER, managed.data)
         for path, content in files.items():
             self.assertEqual((self.target / path).read_bytes(), content)
 
-        update = registry.async_get_entity_id("update", DOMAIN, TARGET)
+        update = registry.async_get_entity_id("update", DOMAIN, f"repo_{REPOSITORY_ID}")
         await self.hass.services.async_call("update", "install", {"entity_id": update}, blocking=True)
         self.assertEqual((self.target / "blueprints/automation/example.yaml").read_text(), SECOND.version)
-        self.assertEqual(managed.runtime_data.data.previous.version, FIRST.version)
+        self.assertEqual(managed.runtime_data.data.previous[TARGET].version, FIRST.version)
         self.assertEqual(registry.async_get(entity.entity_id).id, entity.id)
 
     async def test_catalog_repository_stays_listed_after_takeover(self):
@@ -648,6 +648,7 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.latest.return_value = SECOND
         options = self.hass.config_entries.options
         result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(result["flow_id"], {"next_step_id": "settings"})
         self.assertEqual(result.get("step_id"), "settings", result)
         result = await options.async_configure(
             result["flow_id"], {"interval": "0", "auto_install": True}
@@ -659,18 +660,17 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["type"], "create_entry")
         await self.hass.async_block_till_done()
         coordinator = entry.runtime_data
-        self.assertEqual(coordinator.data.installed.sha, FIRST.sha)
+        self.assertEqual(coordinator.data.installed[TARGET].sha, FIRST.sha)
         self.assertEqual(coordinator.data.candidate, SECOND)
         await coordinator.async_refresh()
-        self.assertEqual(coordinator.data.installed.sha, SECOND.sha)
+        self.assertEqual(coordinator.data.installed[TARGET].sha, SECOND.sha)
 
 
-    async def test_app_select_review_install_update_and_rollback(self):
+    def _supervisor(self):
         from io import BytesIO
         import json
         from types import SimpleNamespace
         from app_installer.install import install
-        from test_apps import app_archive
 
         self.hass.config.components.add("hassio")
         helper = SimpleNamespace(
@@ -735,6 +735,12 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         api.addons.start_addon = AsyncMock(side_effect=start)
         api.addons.write_addon_stdin = AsyncMock(side_effect=stdin)
         self.enterContext(patch(f"custom_components.{DOMAIN}.apps.get_supervisor_client", return_value=api))
+        return api, staged, sources
+
+    async def test_app_select_review_install_update_and_rollback(self):
+        from test_apps import app_archive
+
+        api, staged, sources = self._supervisor()
         self.archive.side_effect = lambda sha: (app_archive(FIRST.version) if sha == FIRST.sha
                                                 else app_archive(SECOND.version, "host_network: true\n"))
         result = await self._start_flow()
@@ -763,9 +769,242 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertEqual(updated["reason"], "app_updated")
         self.assertEqual(staged.version, "1.1.0-bbbbbbbbbbbb")
         await manager.async_rollback(manager.data)
-        self.assertTrue(manager.data.installed.paused)
+        self.assertTrue(manager.data.paused)
         self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
         self.assertEqual(api.store.add_repository.await_count, 1)
         self.assertEqual(api.addons.start_addon.await_count, 3)
         self.assertEqual(api.addons.set_addon_options.call_args.args[1].config, {"digest": ""})
         self.assertNotIn(TOKEN, repr(api.mock_calls))
+
+    def _mixed_archive(self, sha, access=""):
+        version = FIRST.version if sha == FIRST.sha else SECOND.version
+        root = "example-owner-example-repository-abcdef0"
+        return make_archive(version, (
+            (f"{root}/repository.yaml", "name: Example"),
+            (f"{root}/demo/config.yaml",
+             f"name: Demo\nslug: demo\narch: [amd64]\nversion: '{version}'\n{access}"),
+            (f"{root}/demo/Dockerfile", "FROM scratch"),
+        ))
+
+    async def _mixed_setup(self, branch=""):
+        flow = self.hass.config_entries.flow
+        form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+        result = await flow.async_configure(
+            form["flow_id"], {"repository": REPOSITORY, "token": TOKEN, "branch": branch}
+        )
+        self.assertEqual(result.get("step_id"), "select", result)
+        fields = FlowManagerIndexView(flow)._prepare_result_json(result)["data_schema"]
+        self.assertTrue(fields[0]["selector"]["select"]["multiple"])
+        chosen = await flow.async_configure(
+            result["flow_id"], {"packages": ["app.demo", TARGET]}
+        )
+        self.assertEqual(chosen.get("step_id"), "confirm_packages", chosen)
+        self.assertNotIn(TOKEN, repr(chosen))
+        self.assertIn("app.demo", chosen["description_placeholders"]["permissions"])
+        self.assertFalse(self.target.exists())
+        result = await flow.async_configure(chosen["flow_id"], {"confirm": True})
+        self.assertEqual(result.get("type"), "create_entry", result)
+        await self.hass.async_block_till_done()
+        entry = result["result"]
+        self.assertIs(entry.state, ConfigEntryState.LOADED, entry.reason)
+        return entry
+
+    async def test_repository_selection_permissions_update_and_rollback(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = lambda sha: self._mixed_archive(
+            sha, "host_network: true\n" if sha == SECOND.sha else ""
+        )
+        entry = await self._mixed_setup()
+        self.assertEqual(entry.data["packages"], [TARGET, "app.demo"])
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        registry = er.async_get(self.hass)
+        entities = er.async_entries_for_config_entry(registry, entry.entry_id)
+        self.assertCountEqual([e.domain for e in entities], ["button", "update"])
+        repeat = await self.hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        duplicate = await self.hass.config_entries.flow.async_configure(
+            repeat["flow_id"], {"repository": REPOSITORY, "token_source": entry.entry_id}
+        )
+        self.assertEqual(duplicate["reason"], "repository_configured")
+        self.latest.return_value = SECOND
+        manager = entry.runtime_data
+        await manager.async_refresh()
+        with self.assertRaisesRegex(ManagerError, "app_permissions"):
+            await manager.async_install()
+        self.assertEqual((self.target / "blueprints/automation/example.yaml").read_text(), FIRST.version)
+        self.assertEqual(api.addons.start_addon.await_count, 1)
+        options = self.hass.config_entries.options
+        menu = await options.async_init(entry.entry_id)
+        review = await options.async_configure(menu["flow_id"], {"next_step_id": "review_app"})
+        self.assertIn("host_network", review["description_placeholders"]["permissions"])
+        result = await options.async_configure(review["flow_id"], {"confirm": True})
+        self.assertEqual(result["reason"], "app_updated")
+        self.assertEqual(staged.version, "1.1.0-bbbbbbbbbbbb")
+        self.assertEqual((self.target / "blueprints/automation/example.yaml").read_text(), SECOND.version)
+        menu = await options.async_init(entry.entry_id)
+        rollback = await options.async_configure(menu["flow_id"], {"next_step_id": "rollback"})
+        result = await options.async_configure(rollback["flow_id"], {"confirm": True})
+        self.assertEqual(result["reason"], "rolled_back")
+        self.assertTrue(all(item.paused for item in manager.data.installed.values()))
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        self.assertEqual((self.target / "blueprints/automation/example.yaml").read_text(), FIRST.version)
+        self.assertNotIn(TOKEN, repr(api.mock_calls))
+
+    async def test_incomplete_update_pins_commit_across_reload(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = self._mixed_archive
+        self.latest.return_value = Revision(FIRST.sha, "main@aaaaaaaaaaaa", False)
+        entry = await self._mixed_setup("main")
+        self.assertEqual(entry.options["branch"], "main")
+        manager = entry.runtime_data
+        self.latest.return_value = Revision(SECOND.sha, "main@bbbbbbbbbbbb", False)
+        await manager.async_refresh()
+        install = api.store.update_addon.side_effect
+        api.store.update_addon.side_effect = TimeoutError
+        with self.assertRaisesRegex(ManagerError, "app_install_failed"):
+            await manager.async_install()
+        self.assertTrue(manager.data.pending)
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        wide = self.target / "blueprints/automation/example.yaml"
+        self.assertEqual(wide.read_text(), SECOND.version)
+        inode = wide.stat().st_ino
+        self.latest.return_value = Revision("c" * 40, "main@cccccccccccc", False)
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual(entry.runtime_data.data.candidate.sha, SECOND.sha)
+        entity = er.async_get(self.hass).async_get_entity_id("update", DOMAIN, entry.unique_id)
+        state = self.hass.states.get(entity)
+        self.assertEqual(state.attributes["installed_version"], "1/2")
+        self.assertTrue(state.attributes["incomplete"])
+        issues = ir.async_get(self.hass)
+        self.assertIsNotNone(issues.async_get_issue(DOMAIN, f"incomplete_{entry.entry_id}"))
+        api.store.update_addon.side_effect = install
+        await self.hass.services.async_call("update", "install", {"entity_id": entity}, blocking=True)
+        self.assertEqual(staged.version, "1.1.0-bbbbbbbbbbbb")
+        self.assertEqual(wide.stat().st_ino, inode)
+        self.assertNotIn("pending", entry.data)
+        self.assertIsNone(issues.async_get_issue(DOMAIN, f"incomplete_{entry.entry_id}"))
+        self.assertEqual(self.hass.states.get(entity).state, "off")
+        self.assertEqual(api.addons.start_addon.await_count, 2)
+
+    async def test_first_install_failure_and_change_selection(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = self._mixed_archive
+        install = api.store.install_addon.side_effect
+
+        async def fail_build(slug):
+            if slug == "local_demo":
+                raise TimeoutError
+            await install(slug)
+
+        api.store.install_addon.side_effect = fail_build
+        entry = await self._mixed_setup()
+        self.assertTrue(entry.runtime_data.data.pending)
+        api.store.install_addon.side_effect = install
+        options = self.hass.config_entries.options
+        menu = await options.async_init(entry.entry_id)
+        review = await options.async_configure(menu["flow_id"], {"next_step_id": "review_app"})
+        retry = await options.async_configure(review["flow_id"], {"confirm": True})
+        self.assertEqual(retry["reason"], "app_updated")
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        for selected in ([TARGET], [TARGET, "app.demo"]):
+            menu = await options.async_init(entry.entry_id)
+            packages = await options.async_configure(menu["flow_id"], {"next_step_id": "packages"})
+            preview = await options.async_configure(packages["flow_id"], {"packages": selected})
+            result = await options.async_configure(preview["flow_id"], {"confirm": True})
+            self.assertEqual(result["reason"], "packages_changed")
+            await self.hass.async_block_till_done()
+            self.assertEqual(entry.data["packages"], selected)
+            self.assertEqual(list(entry.runtime_data.data.installed), selected)
+            self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+            self.assertEqual(api.addons.start_addon.await_count, 1)
+
+    async def test_legacy_merge_keeps_first_entities_and_existing_installations(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = self._mixed_archive
+        installed = await self._mixed_setup()
+        await self.hass.config_entries.async_remove(installed.entry_id)
+        entries = []
+        for domain in ("app.demo", TARGET):
+            entry = ConfigEntry(
+                version=1, minor_version=1, domain=DOMAIN, title=domain,
+                data={"repository_id": REPOSITORY_ID, "repository": REPOSITORY,
+                      "integration": domain, "token": TOKEN},
+                options={"branch": "main" if not entries else ""},
+                source=SOURCE_USER, unique_id=domain, discovery_keys={}, subentries_data=[],
+            )
+            await self.hass.config_entries.async_add(entry)
+            entries.append(entry)
+        await self.hass.async_block_till_done()
+        keep, remove = entries
+        self.assertEqual(keep.version, 2)
+        registry = er.async_get(self.hass)
+        before = {e.id: e.entity_id for e in er.async_entries_for_config_entry(registry, keep.entry_id)}
+        self.assertEqual(len(before), 2)
+        options = self.hass.config_entries.options
+        menu = await options.async_init(keep.entry_id)
+        merge = await options.async_configure(menu["flow_id"], {"next_step_id": "merge"})
+        self.assertNotIn(TOKEN, repr(merge))
+        self.assertEqual(merge["description_placeholders"]["branch"], "main")
+        self.assertEqual(len(self.hass.config_entries.async_entries(DOMAIN)), 2)
+        result = await options.async_configure(merge["flow_id"], {"confirm": True})
+        self.assertEqual(result["reason"], "merged")
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.config_entries.async_entries(DOMAIN), [keep])
+        self.assertEqual(keep.data["packages"], ["app.demo", TARGET])
+        self.assertEqual(keep.options["branch"], "main")
+        self.assertEqual({e.id: e.entity_id for e in er.async_entries_for_config_entry(
+            registry, keep.entry_id)}, before)
+        self.assertFalse(er.async_entries_for_config_entry(registry, remove.entry_id))
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        self.assertEqual(api.addons.start_addon.await_count, 1)
+
+    async def test_preflight_refuses_missing_package_and_foreign_app_before_first_write(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = self._mixed_archive
+        entry = await self._mixed_setup()
+        original = (self.target / "__init__.py").stat().st_ino
+        self.latest.return_value = SECOND
+        await entry.runtime_data.async_refresh()
+        self.archive.side_effect = lambda sha: make_archive(SECOND.version)
+        with self.assertRaisesRegex(ManagerError, "integration_missing"):
+            await entry.runtime_data.async_install()
+        self.archive.side_effect = self._mixed_archive
+        staged.repository = "foreign"
+        with self.assertRaisesRegex(ManagerError, "installation_changed"):
+            await entry.runtime_data.async_install()
+        self.assertEqual((self.target / "__init__.py").stat().st_ino, original)
+        self.assertEqual(api.addons.start_addon.await_count, 1)
+        self.assertNotIn("pending", entry.data)
+
+    async def test_select_one_then_add_app_at_existing_commit(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = self._mixed_archive
+        flow = self.hass.config_entries.flow
+        select = await self._start_flow()
+        result = await flow.async_configure(select["flow_id"], {"packages": [TARGET]})
+        self.assertEqual(result["step_id"], "confirm")
+        result = await flow.async_configure(result["flow_id"], {})
+        entry = result["result"]
+        await self.hass.async_block_till_done()
+        self.assertFalse(api.addons.start_addon.called)
+        original = (self.target / "__init__.py").stat().st_ino
+        options = self.hass.config_entries.options
+        menu = await options.async_init(entry.entry_id)
+        packages = await options.async_configure(menu["flow_id"], {"next_step_id": "packages"})
+        fields = FlowManagerIndexView(options)._prepare_result_json(packages)["data_schema"]
+        self.assertEqual(fields[0]["default"], [TARGET])
+        preview = await options.async_configure(
+            packages["flow_id"], {"packages": [TARGET, "app.demo"]}
+        )
+        self.assertNotIn(TOKEN, repr(preview))
+        self.assertFalse(api.addons.start_addon.called)
+        outcome = await options.async_configure(preview["flow_id"], {"confirm": True})
+        self.assertEqual(outcome["reason"], "packages_changed")
+        await self.hass.async_block_till_done()
+        self.assertEqual(entry.data["packages"], [TARGET, "app.demo"])
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        self.assertEqual((self.target / "__init__.py").stat().st_ino, original)
+        self.assertEqual(len(self.hass.config_entries.async_entries(DOMAIN)), 1)
+        self.assertFalse(entry.runtime_data.data.previous)

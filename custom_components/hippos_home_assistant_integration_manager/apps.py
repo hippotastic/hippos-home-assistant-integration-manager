@@ -91,6 +91,25 @@ async def _publish(client, wire: bytes) -> None:
     await client.store.reload()
 
 
+async def async_check_app(
+    client, slug: str, expected: Installation | None, pending: dict | None, item: Installation,
+) -> tuple[bool, bool]:
+    """Check all app owners before a batch, and recheck under the install lock."""
+    live = next((a for a in await client.addons.list() if a.slug == slug), None)
+    if pending and pending != asdict(item):
+        raise ManagerError("installation_changed")
+    if (pending and live and live.repository == "local" and live.version == _version(item)):
+        return True, True
+    if expected is None and live is not None:
+        raise ManagerError("installation_owned")
+    if expected and (not live or live.repository != "local" or live.version != _version(expected)):
+        raise ManagerError("installation_changed")
+    staged = next((a for a in (await client.store.info()).addons if a.slug == slug), None)
+    if expected is None and staged is not None and not pending:
+        raise ManagerError("installation_owned")
+    return False, bool(pending and staged and staged.version_latest == _version(item))
+
+
 class AppInstaller:
     """Manage one local app, with Supervisor as the authority for installed versions."""
 
@@ -131,25 +150,14 @@ class AppInstaller:
             if current != expected:
                 raise ManagerError("installation_changed")
             try:
-                # Refuse detached, externally replaced or unowned apps, including stopped ones.
-                live = next((a for a in await client.addons.list() if a.slug == self.slug), None)
                 state = await self.store.async_load() or {}
                 pending = state.get("pending")
-                # A previous call may have finished just before Core lost the response.
-                if (pending == asdict(item) and live and live.repository == "local"
-                        and live.version == _version(item)):
+                finished, published = await async_check_app(client, self.slug, expected, pending, item)
+                if finished:
+                    # Core may have lost the Supervisor response after a successful build.
                     await self.store.async_save({"current": pending, "previous": state.get("current")})
                     return item
-                if expected is None and live is not None:
-                    raise ManagerError("installation_owned")
-                if expected and (not live or live.repository != "local" or live.version != _version(expected)):
-                    raise ManagerError("installation_changed")
-                staged = next((a for a in (await client.store.info()).addons if a.slug == self.slug), None)
-                if expected is None and staged is not None and not pending:
-                    raise ManagerError("installation_owned")
-                if pending and pending != asdict(item):
-                    raise ManagerError("installation_changed")
-                if not pending or not staged or staged.version_latest != _version(item):
+                if not published:
                     wire = await self.hass.async_add_executor_job(
                         _transfer, package, item, expected.sha if expected else None,
                     )

@@ -5,7 +5,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_AUTO_INSTALL
+from .const import CONF_AUTO_INSTALL, CONF_PACKAGES, CONF_PENDING
 from .coordinator import ManagerCoordinator, ManagerEntry
 
 
@@ -20,17 +20,36 @@ class IntegrationUpdate(CoordinatorEntity[ManagerCoordinator], UpdateEntity):
     """Offer releases or branch revisions already checked by the coordinator."""
 
     def __init__(self, coordinator: ManagerCoordinator, title: str) -> None:
-        """Use the domain as the stable identity across repository revisions."""
+        """Keep the registry identity when merging legacy entries."""
         super().__init__(coordinator)
-        self._attr_unique_id = coordinator.domain
+        self._attr_unique_id = coordinator.config_entry.unique_id
         self._attr_name = title
         self._attr_title = title
-        self._attr_suggested_object_id = f"{coordinator.domain}_managed"
+        self._attr_suggested_object_id = f"{coordinator.config_entry.unique_id}_managed"
 
     @property
     def installed_version(self) -> str:
         """Return the release or branch label installed on disk."""
-        return self.coordinator.data.installed.label
+        data = self.coordinator.data
+        versions = {item.label for item in data.installed.values()}
+        if len(versions) == 1 and not data.pending:
+            return next(iter(versions))
+        packages = self.coordinator.config_entry.data[CONF_PACKAGES]
+        if data.pending:
+            target = self.coordinator.config_entry.data[CONF_PENDING]["sha"]
+            complete = sum(item.sha == target for item in data.installed.values())
+            return f"{complete}/{len(packages)}"
+        return " / ".join(sorted(versions))
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Show per-package progress without exposing credentials."""
+        data = self.coordinator.data
+        return {
+            "packages": {domain: item.label if (item := data.installed.get(domain)) else None
+                         for domain in self.coordinator.config_entry.data[CONF_PACKAGES]},
+            "incomplete": data.pending,
+        }
 
     @property
     def latest_version(self) -> str:
@@ -57,7 +76,7 @@ class IntegrationUpdate(CoordinatorEntity[ManagerCoordinator], UpdateEntity):
         """Report whether the coordinator will install stable releases automatically."""
         entry = self.coordinator.config_entry
         assert entry is not None
-        return entry.options.get(CONF_AUTO_INSTALL, False) and not self.coordinator.data.installed.paused
+        return entry.options.get(CONF_AUTO_INSTALL, False) and not (self.coordinator.data.paused or self.coordinator.data.pending)
 
     def version_is_newer(self, latest_version: str, installed_version: str) -> bool:
         """The coordinator already checked branch identity or release ordering."""

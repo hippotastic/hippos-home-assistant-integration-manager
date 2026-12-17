@@ -1,17 +1,23 @@
 # Hippo's Home Assistant Integration Manager
 
-Allows installing Home Assistant integrations from private GitHub repositories using repository-scoped read-only credentials. Managed integrations show their updates in the standard Home Assistant update view.
+Allows installing Home Assistant integrations from private GitHub repositories using repository-scoped read-only credentials. Each repository has one entry for the selected integrations and local apps. Their shared update appears in the standard Home Assistant update view.
 
 ## Install the manager
 
 Requires Home Assistant 2026.11 or later. Open **Settings → Marketplace → Add from link**, add `hippotastic/hippos-home-assistant-integration-manager` as an integration, and install it. The Marketplace can update the manager from the same link.
 
-## Add a managed integration
+## Add a repository
 
 1. If you need a new token, create a [fine-grained GitHub token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) for the selected repository with **Contents: Read-only**. Give each Home Assistant installation its own token so you can revoke access independently.
 2. In **Settings → Devices & services → Add integration**, choose **Hippo's Integration Manager** and enter the repository. Enter a new token or select another Manager entry whose token can access that repository. Leave **Development branch** empty to use the default release mode.
-3. Review the integration and version in the confirmation dialog. For a Marketplace installation, use [Take over from Marketplace](#take-over-an-existing-installation) to keep the current version.
+3. If the repository contains multiple packages, select one or more. Check the commit and any requested app permissions before confirming. For an existing Marketplace integration, select it separately to [take over from Marketplace](#take-over-an-existing-installation), then add other packages in the entry's options.
 4. For a first install with a setup dialog, return to **Add integration** and set it up. If Home Assistant needs a restart, the manager shows a repair under **Settings → System → Repairs**.
+
+### Manage packages together
+
+Open **Configure → Packages** to change the selection. Adding packages applies the reviewed revision to the selection, skipping packages already at that commit. Removing a package from the selection leaves it installed and stops managing its updates. Keep at least one package, or remove the manager entry to stop tracking the repository.
+
+If a previous release created several entries for the same repository, open **Configure → Merge entries** on the one to keep. Check the token source, branch and update preferences before confirming. This retains that entry's check button and update entity and removes the other manager entries and their entities. Check any automations that use them first. Installed apps, integrations and their own configuration entries stay in place.
 
 ### Version source
 
@@ -21,6 +27,10 @@ Requires Home Assistant 2026.11 or later. Open **Settings → Marketplace → Ad
 The manager installs the selected `custom_components/<domain>/` tree. A repository with `__init__.py` and `manifest.json` at its root is also supported. Packages that need a newer HA version or a Marketplace `persistent_directory` are blocked before installation.
 
 ## Update and roll back
+
+Each repository has one check button, one update entity and one version source. All selected packages and app permissions are checked before the first write. If an app requests changed access, use **Configure → Review update and app access** to inspect and approve the exact revision.
+
+Home Assistant applies each installation separately. After a partial failure the update entity shows progress such as `1/2` and lists the installed package versions in its attributes. Retry the update to finish the original commit, even if the development branch has advanced. A pending app installation may require another permission review. A shared rollback is available only when all selected packages have a matching retained revision.
 
 The manager checks daily by default. Use **Check for updates** on the config entry for an immediate check. Install an offered revision in Home Assistant's update view. When a restart is needed to load the new code, open the repair and select **Restart**.
 
@@ -50,7 +60,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for validation and the release workflow.
 
 ## Manage a private Supervisor app
 
-Use the same repository and token dialog on Home Assistant OS. A repository with a root `repository.yaml` or `repository.json` can contain one or more app folders. Each needs a Supervisor configuration, a three-part version and a Dockerfile or an image. If there are multiple packages, choose one. Review the commit, requested access and app settings before confirming. Configure the installed app under Settings → Apps before starting it.
+Use the same repository and token dialog on Home Assistant OS. A repository with a root `repository.yaml` or `repository.json` can contain one or more app folders. Each needs a Supervisor configuration, a three-part version and a Dockerfile or an image. Select the app and any accompanying integrations. Review the commit, requested access and app settings before confirming. Configure the installed app under Settings → Apps before starting it.
 
 On the first transfer, the manager adds this public repository to the Supervisor store and installs Hippo's App Installer. It sends a one-time digest to the stopped helper via Supervisor options and the selected files via standard input. The helper exits after one request. It has write access to **all local app sources** while running. Keep protection mode enabled. It has no listening service, HA configuration mount, Docker socket or GitHub token. The installation refuses to take over existing local directories.
 

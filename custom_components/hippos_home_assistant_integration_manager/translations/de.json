@@ -14,9 +14,9 @@
         }
       },
       "select": {
-        "title": "Paket auswählen",
+        "title": "Pakete auswählen",
         "data": {
-          "integration": "Paket"
+          "packages": "Pakete"
         }
       },
       "confirm": {
@@ -56,6 +56,13 @@
         "data": {
           "confirm": "Zugriff erlauben und installieren"
         }
+      },
+      "confirm_packages": {
+        "title": "Pakete installieren",
+        "description": "Commit `{commit}`\n\n{packages}\n\nAngeforderte App-Zugriffe\n```\n{permissions}\n```\nBei Apps erhält Hippo’s App Installer während der Übertragung Schreibzugriff auf alle lokalen App-Quellen.",
+        "data": {
+          "confirm": "Auswahl und Zugriffe bestätigen"
+        }
       }
     },
     "error": {
@@ -94,7 +101,7 @@
       "filesystem_error": "Die Integrationsdateien konnten nicht geschrieben oder wiederhergestellt werden.",
       "installation_changed": "Die Installation hat sich geändert. Öffne den Dialog erneut und prüfe die aktuelle Version.",
       "installation_owned": "Dieses Verzeichnis wird bereits von einer anderen Installation verwendet.",
-      "integration_missing": "Das Archiv enthält die ausgewählte Integration nicht.",
+      "integration_missing": "Wähle mindestens ein im Repository enthaltenes Paket aus.",
       "invalid_archive": "GitHub hat kein lesbares ZIP-Archiv geliefert.",
       "invalid_download_redirect": "GitHub hat eine unerwartete Download-Adresse für das Archiv geliefert.",
       "invalid_manifest": "Die Integration benötigt ein gültiges Manifest und eine Datei __init__.py.",
@@ -122,18 +129,21 @@
       "installer_unavailable": "Prüfe Quelle, Version und Schutzmodus des Installers.",
       "installer_rejected": "Die Übertragung der lokalen App konnte nicht bestätigt werden.",
       "app_install_failed": "Prüfe App-Status und Supervisor-Protokoll vor einem erneuten Versuch.",
-      "app_permissions": "Prüfe die geänderten Zugriffe in den Optionen des Manager-Eintrags."
+      "app_permissions": "Prüfe die geänderten Zugriffe in den Optionen des Manager-Eintrags.",
+      "repository_configured": "Dieses Repository wird bereits verwaltet. Ändere die Paketauswahl über „Konfigurieren → Pakete“."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Installation verwalten",
+        "title": "Repository verwalten",
         "menu_options": {
           "settings": "Update-Einstellungen",
           "rollback": "Vorherige Version wiederherstellen",
           "resume": "Update-Prüfungen fortsetzen",
-          "review_app": "App-Update prüfen"
+          "review_app": "Update und App-Zugriffe prüfen",
+          "packages": "Pakete",
+          "merge": "Einträge zusammenführen"
         }
       },
       "settings": {
@@ -155,10 +165,31 @@
         }
       },
       "review_app": {
-        "title": "App-Update prüfen",
-        "description": "App-Einstellungen und Zugriffe für Commit {commit}\n\n```\n{permissions}\n```",
+        "title": "Update und App-Zugriffe prüfen",
+        "description": "Alle ausgewählten Pakete auf Commit `{commit}` aktualisieren. Bereits abgeschlossene Pakete werden übersprungen.\n\nApp-Zugriffe\n```\n{permissions}\n```",
         "data": {
           "confirm": "Zugriff erlauben und aktualisieren"
+        }
+      },
+      "packages": {
+        "title": "Pakete auswählen",
+        "data": {
+          "packages": "Pakete"
+        },
+        "description": "Abgewählte Pakete bleiben installiert und erhalten keine gemeinsamen Updates mehr."
+      },
+      "confirm_packages": {
+        "title": "Paketauswahl ändern",
+        "description": "Gemeinsam verwaltete Pakete\n\n{packages}\n\nAus der Verwaltung entfernen — {removed}\n\nBeim Hinzufügen werden die ausgewählten Pakete auf Commit `{commit}` gebracht. Die Installation von Apps erfordert vorübergehend Schreibzugriff auf alle lokalen App-Quellen.\n```\n{permissions}\n```",
+        "data": {
+          "confirm": "Auswahl und Zugriffe bestätigen"
+        }
+      },
+      "merge": {
+        "title": "Einträge zusammenführen",
+        "description": "**{keep}** übernimmt die Verwaltung von `{packages}`. Der Token, die Update-Entität und der Prüfknopf dieses Eintrags bleiben erhalten.\n\nQuelle — `{branch}`\n\nPrüfintervall in Stunden — {interval}\n\nAutomatische Updates — {automatic}\n\nDiese Manager-Einträge samt Update-Entitäten und Prüfknöpfen entfallen — {others}. Die installierten Pakete bleiben unverändert.",
+        "data": {
+          "confirm": "Diesen Eintrag behalten und zusammenführen"
         }
       }
     },
@@ -185,7 +216,7 @@
       "marketplace_unavailable": "Die Installationsliste ist nicht verfügbar. Versuche es erneut, sobald der Marketplace läuft.",
       "rollback_unavailable": "Es gibt keine vorherige verwaltete Version zur Wiederherstellung.",
       "unsafe_installation": "Das Installationsverzeichnis oder seine gespeicherten Daten konnten nicht geprüft werden.",
-      "app_updated": "App aktualisiert.",
+      "app_updated": "Die ausgewählten Pakete wurden aktualisiert.",
       "supervisor_required": "Für Apps wird der Supervisor benötigt.",
       "installer_unavailable": "Prüfe Quelle, Version und Schutzmodus des Installers.",
       "installer_rejected": "Die Übertragung der lokalen App konnte nicht bestätigt werden.",
@@ -205,7 +236,19 @@
       "rate_limited": "GitHub hat die Anfragen begrenzt. Versuche es später erneut.",
       "invalid_repository_metadata": "Das Repository enthält eine ungültige hacs.json-Datei.",
       "invalid_release": "Ein stabiles Release benötigt ein Tag wie v1.2.3, das auf einen Commit verweist.",
-      "download_too_large": "Die GitHub-Antwort überschreitet das Download-Limit."
+      "download_too_large": "Die GitHub-Antwort überschreitet das Download-Limit.",
+      "packages_changed": "Die Paketauswahl wurde gespeichert.",
+      "merged": "Das Repository wird jetzt über einen Eintrag verwaltet.",
+      "unchanged": "Die Auswahl ist unverändert.",
+      "incomplete": "Die Installation ist unvollständig. Wiederhole das Update für die verbleibenden Pakete.",
+      "invalid_download_redirect": "GitHub hat eine unerwartete Download-Adresse für das Archiv geliefert.",
+      "home_assistant_too_old": "Dieses Release benötigt eine neuere Version von Home Assistant.",
+      "protected_domain": "Diese Integrations-Domain ist reserviert.",
+      "persistent_directory_unsupported": "Dieses Repository benötigt ein dauerhaftes Verzeichnis innerhalb des Integrationsordners.",
+      "branch_missing": "GitHub hat diesen Branch nicht gefunden.",
+      "release_missing": "Es gibt kein veröffentlichtes stabiles Release oder der Token kann es nicht lesen.",
+      "marketplace_ambiguous": "Mehrere Marketplace-Repositories verwalten diese Integration. Kläre den Konflikt vor der Übernahme.",
+      "marketplace_busy": "Der Marketplace installiert diese Integration gerade. Versuche es nach Abschluss erneut."
     }
   },
   "selector": {
@@ -250,6 +293,10 @@
           "issue_resolved": "Diese Neustartmeldung ist nicht mehr aktiv."
         }
       }
+    },
+    "incomplete": {
+      "title": "Unvollständige Installation von {name}",
+      "description": "Wiederhole das Update, um die fehlenden Pakete am bestätigten Commit zu installieren. Prüfe neue App-Zugriffe über „Konfigurieren“. Bei einer unterbrochenen Wiederherstellung wähle dort erneut „Vorherige Version wiederherstellen“."
     }
   },
   "exceptions": {

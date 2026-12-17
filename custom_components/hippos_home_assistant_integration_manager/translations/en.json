@@ -14,9 +14,9 @@
         }
       },
       "select": {
-        "title": "Select a package",
+        "title": "Select packages",
         "data": {
-          "integration": "Package"
+          "packages": "Packages"
         }
       },
       "confirm": {
@@ -56,6 +56,13 @@
         "data": {
           "confirm": "Allow access and install"
         }
+      },
+      "confirm_packages": {
+        "title": "Install packages",
+        "description": "Commit `{commit}`\n\n{packages}\n\nRequested app access\n```\n{permissions}\n```\nFor apps, Hippo’s App Installer can write to all local app sources during the transfer.",
+        "data": {
+          "confirm": "Approve packages and access"
+        }
       }
     },
     "error": {
@@ -94,7 +101,7 @@
       "filesystem_error": "Could not write or recover the integration files.",
       "installation_changed": "The installation changed. Reopen the dialog and check the current version.",
       "installation_owned": "This directory is already in use by another installation.",
-      "integration_missing": "The archive does not contain the selected integration.",
+      "integration_missing": "Select at least one package in the repository.",
       "invalid_archive": "GitHub did not return a readable ZIP archive.",
       "invalid_download_redirect": "GitHub returned an unexpected archive download address.",
       "invalid_manifest": "The integration needs a valid manifest and an __init__.py file.",
@@ -122,18 +129,21 @@
       "installer_unavailable": "Check the Installer source, version and protection mode.",
       "installer_rejected": "The local app transfer could not be verified.",
       "app_install_failed": "Check the app status and Supervisor logs before retrying.",
-      "app_permissions": "Review the changed app permissions in the Manager entry options."
+      "app_permissions": "Review the changed app permissions in the Manager entry options.",
+      "repository_configured": "This repository is already managed. Change the selection under Configure → Packages."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Manage installation",
+        "title": "Manage repository",
         "menu_options": {
           "settings": "Update settings",
           "rollback": "Restore previous version",
           "resume": "Resume update checks",
-          "review_app": "Review app update"
+          "review_app": "Review update and app access",
+          "packages": "Packages",
+          "merge": "Merge entries"
         }
       },
       "settings": {
@@ -155,10 +165,31 @@
         }
       },
       "review_app": {
-        "title": "Review app update",
-        "description": "App settings and access for commit {commit}\n\n```\n{permissions}\n```",
+        "title": "Review update and app access",
+        "description": "Update selected packages to commit `{commit}`. Completed packages will be skipped.\n\nApp access\n```\n{permissions}\n```",
         "data": {
           "confirm": "Allow access and update"
+        }
+      },
+      "packages": {
+        "title": "Select packages",
+        "data": {
+          "packages": "Packages"
+        },
+        "description": "Deselected packages stay installed and stop receiving shared updates."
+      },
+      "confirm_packages": {
+        "title": "Change package selection",
+        "description": "Managed together\n\n{packages}\n\nStop managing — {removed}\n\nAdding a package brings the selection to commit `{commit}`. Installing apps temporarily requires write access to all local app sources.\n```\n{permissions}\n```",
+        "data": {
+          "confirm": "Approve selection and access"
+        }
+      },
+      "merge": {
+        "title": "Merge entries",
+        "description": "**{keep}** will manage `{packages}` using its token, update entity and check button.\n\nSource — `{branch}`\n\nCheck interval in hours — {interval}\n\nAutomatic updates — {automatic}\n\nThese manager entries, update entities and check buttons will be removed — {others}. Installed packages stay unchanged.",
+        "data": {
+          "confirm": "Keep this entry and merge"
         }
       }
     },
@@ -185,7 +216,7 @@
       "marketplace_unavailable": "The Marketplace installation list is unavailable. Try again when the Marketplace is running.",
       "rollback_unavailable": "There is no previous managed version to restore.",
       "unsafe_installation": "The installation directory or its saved metadata could not be trusted.",
-      "app_updated": "App updated.",
+      "app_updated": "Selected packages updated.",
       "supervisor_required": "Installing apps requires Supervisor.",
       "installer_unavailable": "Check the Installer source, version and protection mode.",
       "installer_rejected": "The local app transfer could not be verified.",
@@ -205,7 +236,19 @@
       "rate_limited": "GitHub has limited requests. Try again later.",
       "invalid_repository_metadata": "The repository contains an invalid hacs.json file.",
       "invalid_release": "A stable release needs a tag such as v1.2.3 pointing to a commit.",
-      "download_too_large": "The GitHub response exceeds the download limit."
+      "download_too_large": "The GitHub response exceeds the download limit.",
+      "packages_changed": "The package selection has been saved.",
+      "merged": "This repository is now managed by a single entry.",
+      "unchanged": "The selection has not changed.",
+      "incomplete": "Installation is incomplete. Retry the update to finish the remaining packages.",
+      "invalid_download_redirect": "GitHub returned an unexpected archive download address.",
+      "home_assistant_too_old": "This release requires a newer version of Home Assistant.",
+      "protected_domain": "This integration domain is reserved.",
+      "persistent_directory_unsupported": "This repository needs to preserve files inside the integration directory.",
+      "branch_missing": "GitHub did not find this branch.",
+      "release_missing": "There is no published stable release, or the token cannot read it.",
+      "marketplace_ambiguous": "Several Marketplace repositories claim this integration. Resolve the conflicting installations before taking over.",
+      "marketplace_busy": "The Marketplace is installing this integration. Try again after it finishes."
     }
   },
   "selector": {
@@ -250,6 +293,10 @@
           "issue_resolved": "This restart notice is no longer active."
         }
       }
+    },
+    "incomplete": {
+      "title": "Incomplete installation of {name}",
+      "description": "Retry the update to finish the remaining packages at the confirmed commit. Review any new app access under Configure. If a rollback was interrupted, choose Restore previous version again."
     }
   },
   "exceptions": {

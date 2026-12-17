@@ -27,8 +27,8 @@ class CheckUpdates(CoordinatorEntity[ManagerCoordinator], ButtonEntity):
     def __init__(self, coordinator: ManagerCoordinator) -> None:
         """Set the entity identity independently of the repository name."""
         super().__init__(coordinator)
-        self._attr_unique_id = f"{coordinator.domain}_check_updates"
-        self._attr_suggested_object_id = f"{coordinator.domain}_check_updates"
+        self._attr_unique_id = f"{coordinator.config_entry.unique_id}_check_updates"
+        self._attr_suggested_object_id = f"{coordinator.config_entry.unique_id}_check_updates"
 
     @property
     def available(self) -> bool:

@@ -1,5 +1,8 @@
 """Configure repository access and confirm the component to install."""
 
+import asyncio
+from dataclasses import replace
+import json
 from typing import Any
 
 import probatio
@@ -14,7 +17,7 @@ from homeassistant.config_entries import (
     OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_TOKEN
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import Optional, Required
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -32,7 +35,8 @@ from .archive import read_packages
 from .const import (
     CONF_AUTO_INSTALL,
     CONF_BRANCH,
-    CONF_INTEGRATION,
+    CONF_PACKAGES,
+    CONF_PENDING,
     CONF_INTERVAL,
     CONF_MARKETPLACE_TAKEOVER,
     CONF_REPOSITORY,
@@ -41,7 +45,9 @@ from .const import (
     DOMAIN,
     INTERVALS,
 )
-from .coordinator import ManagerEntry, UpdateData
+from .coordinator import (
+    ManagerEntry, UpdateData, async_apply_packages, async_inventory, async_preflight, pending_revision,
+)
 from .github import GitHub, normalize_branch
 from .ha import async_change_installation, ensure_marketplace_released, marketplace_owner
 from .installer import Installer
@@ -53,16 +59,53 @@ _NEW_TOKEN = "new"
 _PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 
-class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Select a repository and authorize a single integration directory."""
+def _entries(hass: HomeAssistant, repository_id: int) -> list[ConfigEntry]:
+    return [entry for entry in hass.config_entries.async_entries(DOMAIN)
+            if entry.data.get(CONF_REPOSITORY_ID) == repository_id]
 
-    VERSION = 1
+
+def _package_schema(packages: dict[str, Package], selected: list[str]) -> vol.Schema:
+    options = [
+        SelectOptionDict(label=f"{package.name} ({domain})", value=domain)
+        for domain, package in packages.items()
+    ]
+    return vol.Schema({
+        vol.Required(CONF_PACKAGES, default=selected): SelectSelector(
+            SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.LIST)
+        )
+    })
+
+
+def _access(packages: dict[str, Package], domains: list[str]) -> dict[str, str]:
+    return {d: packages[d].permissions for d in domains if packages[d].permissions is not None}
+
+
+def _summary(packages: dict[str, Package], domains: list[str], revision: Revision) -> dict[str, str]:
+    # Only validated package identifiers and versions appear outside permission data.
+    access = {d: json.loads(value) for d, value in _access(packages, domains).items()}
+    return {
+        "packages": "\n".join(f"- {d} ({packages[d].version})" for d in domains),
+        "commit": revision.sha[:12],
+        "permissions": json.dumps(access, ensure_ascii=True, indent=2).replace(chr(96), r"\u0060"),
+    }
+
+
+def _available(packages: dict[str, Package]) -> dict[str, Package]:
+    # A config dialog can stay open indefinitely. Keep only the reviewed metadata.
+    return {domain: replace(package, files={}) for domain, package in packages.items()
+            if domain not in {DOMAIN, "app.hippos_app_installer"}}
+
+
+class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Select packages from a single GitHub repository."""
+
+    VERSION = 2
     _github: GitHub
     _token: str
     _repository_id: int
     _revision: Revision
     _branch: str
-    _integrations: dict[str, tuple[str, str]]
+    _packages: dict[str, Package]
     _domain: str
     _installation_preview: tuple[bool, Installation | None]
     _takeover_preview: dict[str, str]
@@ -85,22 +128,20 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                     async_get_clientsession(self.hass), user_input[CONF_REPOSITORY], self._token
                 )
                 self._repository_id = await self._github.repository_id()
+                if _entries(self.hass, self._repository_id):
+                    return self.async_abort(reason="repository_configured")
+                await self.async_set_unique_id(f"repo_{self._repository_id}")
+                self._abort_if_unique_id_configured()
                 self._revision = await self._github.latest(self._branch)
-                packages = await self._async_packages()
-                self._permissions = {key: package.permissions for key, package in packages.items()}
-                self._integrations = {
-                    domain: (package.name, package.version)
-                    for domain, package in packages.items()
-                    if domain not in {DOMAIN, "app.hippos_app_installer"}
-                }
-                if not self._integrations:
+                self._packages = _available(await self._async_packages())
+                if not self._packages:
                     raise ManagerError("protected_domain")
             except ManagerError as err:
                 errors["base"] = err.key
             else:
-                if len(self._integrations) == 1:
+                if len(self._packages) == 1:
                     return await self.async_step_select(
-                        {CONF_INTEGRATION: next(iter(self._integrations))}
+                        {CONF_PACKAGES: list(self._packages)}
                     )
                 return await self.async_step_select()
 
@@ -117,32 +158,57 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_select(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Choose the integration when the repository has several."""
-        if user_input is not None:
-            self._domain = user_input[CONF_INTEGRATION]
-            if self._domain not in self._integrations:
-                return self.async_abort(reason="integration_missing")
-            await self.async_set_unique_id(self._domain)
-            self._abort_if_unique_id_configured()
-            if self._permissions[self._domain] is not None:
-                return await self.async_step_confirm_app()
-            return await self.async_step_confirm()
+        """Present one selection for apps and integrations."""
+        if user_input is None:
+            return self.async_show_form(step_id="select", data_schema=_package_schema(self._packages, []))
+        chosen = user_input[CONF_PACKAGES]
+        self._domains = [d for d in self._packages if d in chosen]
+        if not self._domains or len(chosen) != len(self._domains):
+            return self.async_abort(reason="integration_missing")
+        self._domain = self._domains[0]
+        if len(self._domains) > 1:
+            return await self.async_step_confirm_packages()
+        if self._packages[self._domain].permissions is not None:
+            return await self.async_step_confirm_app()
+        return await self.async_step_confirm()
 
-        return self.async_show_form(
-            step_id="select",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_INTEGRATION): SelectSelector(
-                        SelectSelectorConfig(
-                            options=[
-                                SelectOptionDict(label=f"{name} ({domain})", value=domain)
-                                for domain, (name, _) in self._integrations.items()
-                            ]
-                        )
+    async def async_step_confirm_packages(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Review the complete selection before any transfer or directory exchange."""
+        try:
+            if not user_input or not user_input.get(_CONFIRM):
+                self._preview = await async_inventory(self.hass, self._repository_id, self._domains)
+                await async_preflight(
+                    self.hass, self._repository_id, self._revision, self._packages, self._preview,
+                    approvals=_access(self._packages, self._domains),
+                )
+                return self.async_show_form(
+                    step_id="confirm_packages",
+                    data_schema=vol.Schema({vol.Required(_CONFIRM, default=False): bool}),
+                    description_placeholders=_summary(self._packages, self._domains, self._revision),
+                )
+            async with self.hass.data.setdefault((DOMAIN, self._repository_id), asyncio.Lock()):
+                if _entries(self.hass, self._repository_id):
+                    raise ManagerError("repository_configured")
+                if await self._github.repository_id() != self._repository_id:
+                    raise ManagerError("repository_changed")
+                fresh = await self._async_packages()
+                inventory = await async_inventory(self.hass, self._repository_id, self._domains)
+                if self._preview != inventory:
+                    raise ManagerError("installation_changed")
+                approved = _access(self._packages, self._domains)
+                await async_preflight(
+                    self.hass, self._repository_id, self._revision, fresh, inventory, approvals=approved
+                )
+                try:
+                    await async_apply_packages(
+                        self.hass, self._repository_id, self._revision, fresh, inventory, approvals=approved
                     )
-                }
-            ),
-        )
+                except ManagerError:
+                    # Keep an entry with an actionable retry when a later package fails.
+                    return self._create_installation_entry(pending=pending_revision(self._revision))
+        except ManagerError as err:
+            return self.async_abort(reason=err.key)
+        return self._create_installation_entry()
 
     async def async_step_confirm_app(
         self, user_input: dict[str, Any] | None = None
@@ -150,8 +216,9 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         """Show the exact revision and its requested Supervisor access before any writes."""
         if "hassio" not in self.hass.config.components:
             return self.async_abort(reason="supervisor_required")
-        permissions = self._permissions[self._domain]
-        name, version = self._integrations[self._domain]
+        package = self._packages[self._domain]
+        permissions = package.permissions
+        name, version = package.name, package.version
         if user_input and user_input.get(_CONFIRM):
             try:
                 if await self._github.repository_id() != self._repository_id:
@@ -199,7 +266,8 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         except ManagerError as err:
             return self.async_abort(reason=err.key)
 
-        name, version = self._integrations[self._domain]
+        package = self._packages[self._domain]
+        name, version = package.name, package.version
         if user_input is not None:
             try:
                 if exists != replacing or (exists, current) != self._installation_preview:
@@ -263,7 +331,7 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="takeover",
             data_schema=vol.Schema({}),
             description_placeholders={
-                "integration": self._integrations[self._domain][0],
+                "integration": self._packages[self._domain].name,
                 "version": version,
                 "marketplace_repository": owner.data.full_name,
                 "repository": self._github.repository,
@@ -272,18 +340,20 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @callback
     def _create_installation_entry(
-        self, takeover: dict[str, str] | None = None
+        self, takeover: dict[str, str] | None = None, *, pending: dict | None = None
     ) -> ConfigFlowResult:
         data: dict[str, Any] = {
             CONF_REPOSITORY: self._github.repository,
             CONF_TOKEN: self._token,
             CONF_REPOSITORY_ID: self._repository_id,
-            CONF_INTEGRATION: self._domain,
+            CONF_PACKAGES: self._domains,
         }
+        if pending:
+            data[CONF_PENDING] = pending
         if takeover is not None:
             data[CONF_MARKETPLACE_TAKEOVER] = takeover
         return self.async_create_entry(
-            title=self._integrations[self._domain][0],
+            title=self._packages[self._domain].name if len(self._domains) == 1 else self._github.repository,
             data=data,
             options={CONF_BRANCH: self._branch},
         )
@@ -388,15 +458,155 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
         if self.config_entry.state is ConfigEntryState.LOADED:
             data = self.config_entry.runtime_data.data
             options = ["settings"]
-            if data.installed.permissions is not None and data.candidate is not None:
+            entries = _entries(self.hass, self.config_entry.data[CONF_REPOSITORY_ID])
+            if len(entries) > 1:
+                options.append("merge")
+            elif not data.pending and not data.paused:
+                options.append("packages")
+            if data.candidate and any(d.startswith("app.") for d in self.config_entry.data[CONF_PACKAGES]):
                 options.append("review_app")
-            if data.previous is not None and data.previous.sha != data.installed.sha:
+            if data.previous:
                 options.append("rollback")
-            if data.installed.paused:
+            if data.paused and not data.pending:
                 options.append("resume")
-            if len(options) > 1:
-                return self.async_show_menu(step_id="init", menu_options=options)
+            return self.async_show_menu(step_id="init", menu_options=options)
         return await self.async_step_settings()
+
+    async def async_step_merge(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Keep the selected entry's token, options and registry IDs. Do not reinstall files."""
+        entry = self.config_entry
+        repository_id = entry.data[CONF_REPOSITORY_ID]
+        async with self.hass.data.setdefault((DOMAIN, repository_id), asyncio.Lock()):
+            entries = _entries(self.hass, repository_id)
+            if len(entries) < 2 or any(
+                other.state is not ConfigEntryState.LOADED or CONF_PENDING in other.data
+                or CONF_MARKETPLACE_TAKEOVER in other.data for other in entries
+            ):
+                return self.async_abort(reason="installation_changed")
+            domains = list(dict.fromkeys(d for e in entries for d in e.data[CONF_PACKAGES]))
+            preview = [(e.entry_id, e.modified_at) for e in entries]
+            if not user_input or not user_input.get(_CONFIRM):
+                self._merge_preview = preview
+                return self.async_show_form(
+                    step_id="merge",
+                    data_schema=vol.Schema({vol.Required(_CONFIRM, default=False): bool}),
+                    description_placeholders={
+                        "keep": entry.title,
+                        "others": ", ".join(e.title for e in entries if e is not entry),
+                        "packages": ", ".join(domains),
+                        "branch": entry.options.get(CONF_BRANCH) or "Release",
+                        "interval": str(entry.options.get(CONF_INTERVAL, DEFAULT_INTERVAL)),
+                        "automatic": "✓" if entry.options.get(CONF_AUTO_INSTALL, False) else "✗",
+                    },
+                )
+            if preview != self._merge_preview:
+                return self.async_abort(reason="installation_changed")
+            try:
+                if await entry.runtime_data.github.repository_id() != repository_id:
+                    raise ManagerError("repository_changed")
+                inventory = await async_inventory(self.hass, repository_id, domains)
+                if any(not current for _, current, _ in inventory.values()):
+                    raise ManagerError("installation_changed")
+            except ManagerError as err:
+                return self.async_abort(reason=err.key)
+            if preview != [(e.entry_id, e.modified_at) for e in _entries(self.hass, repository_id)]:
+                return self.async_abort(reason="installation_changed")
+            # Save the union first so a restart between removals never drops a package.
+            self.hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_PACKAGES: domains}
+            )
+            for other in entries:
+                if other is not entry:
+                    await self.hass.config_entries.async_remove(other.entry_id)
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(reason="merged")
+
+    async def async_step_packages(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose the packages to keep managing, including newly published packages."""
+        entry = self.config_entry
+        coordinator = entry.runtime_data
+        selected = entry.data[CONF_PACKAGES]
+        if user_input is not None and (
+            self._source != (entry.entry_id, entry.modified_at) or self._coordinator is not coordinator
+        ):
+            return self.async_abort(reason="installation_changed")
+        if coordinator.data.pending or coordinator.data.paused:
+            return self.async_abort(reason="installation_changed")
+        try:
+            if user_input is None:
+                self._coordinator = coordinator
+                self._source = (entry.entry_id, entry.modified_at)
+                if await coordinator.github.repository_id() != coordinator.repository_id:
+                    raise ManagerError("repository_changed")
+                self._revision = await coordinator.github.latest(entry.options.get(CONF_BRANCH, ""))
+                raw = await coordinator.github.archive(self._revision.sha)
+                self._packages = _available(await self.hass.async_add_executor_job(read_packages, raw))
+                return self.async_show_form(
+                    step_id="packages",
+                    data_schema=_package_schema(self._packages, [d for d in selected if d in self._packages]),
+                )
+            chosen = user_input[CONF_PACKAGES]
+            self._domains = [d for d in self._packages if d in chosen]
+            if not self._domains or len(chosen) != len(self._domains):
+                raise ManagerError("integration_missing")
+            if set(self._domains) == set(selected):
+                return self.async_abort(reason="unchanged")
+            self._selected = list(selected)
+            self._preview = await async_inventory(self.hass, coordinator.repository_id, self._domains)
+            return await self.async_step_confirm_packages()
+        except ManagerError as err:
+            return self.async_abort(reason=err.key)
+
+    async def async_step_confirm_packages(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Detach without uninstalling. A new selection installs the reviewed revision."""
+        entry = self.config_entry
+        coordinator = entry.runtime_data
+        removed = [d for d in self._selected if d not in self._domains]
+        adding = any(d not in self._selected for d in self._domains)
+        if not user_input or not user_input.get(_CONFIRM):
+            return self.async_show_form(
+                step_id="confirm_packages",
+                data_schema=vol.Schema({vol.Required(_CONFIRM, default=False): bool}),
+                description_placeholders={
+                    **_summary(self._packages, self._domains, self._revision),
+                    "removed": ", ".join(removed) or "–",
+                },
+            )
+        async with self.hass.data.setdefault((DOMAIN, coordinator.repository_id), asyncio.Lock()):
+            if (self._selected != entry.data[CONF_PACKAGES] or self._coordinator is not coordinator
+                    or self._source != (entry.entry_id, entry.modified_at)
+                    or CONF_PENDING in entry.data or coordinator.data.paused):
+                return self.async_abort(reason="installation_changed")
+            updated = {**entry.data, CONF_PACKAGES: self._domains}
+            try:
+                if adding:
+                    if await coordinator.github.repository_id() != coordinator.repository_id:
+                        raise ManagerError("repository_changed")
+                    raw = await coordinator.github.archive(self._revision.sha)
+                    packages = await self.hass.async_add_executor_job(read_packages, raw)
+                    approved = _access(self._packages, self._domains)
+                    inventory = await async_inventory(self.hass, coordinator.repository_id, self._domains)
+                    if inventory != self._preview:
+                        raise ManagerError("installation_changed")
+                    await async_preflight(
+                        self.hass, coordinator.repository_id, self._revision, packages, inventory,
+                        approvals=approved,
+                    )
+                    self.hass.config_entries.async_update_entry(
+                        entry, data={**updated, CONF_PENDING: pending_revision(self._revision)}
+                    )
+                    await async_apply_packages(
+                        self.hass, coordinator.repository_id, self._revision, packages, inventory,
+                        approvals=approved,
+                    )
+            except ManagerError as err:
+                if CONF_PENDING in entry.data:
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                    return self.async_abort(reason="incomplete")
+                return self.async_abort(reason=err.key)
+            self.hass.config_entries.async_update_entry(entry, data=updated)
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(reason="packages_changed")
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Set the channel, interval, and opt in to automatic stable updates."""
@@ -451,16 +661,21 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
         """Authorize only the displayed permissions and revision."""
         coordinator = self.config_entry.runtime_data
         candidate = coordinator.data.candidate
-        if candidate is None or coordinator.data.installed.permissions is None:
+        if candidate is None:
             return self.async_abort(reason="no_update")
         try:
             if user_input and user_input.get(_CONFIRM):
                 await coordinator.async_install(reviewed=self._reviewed)
                 return self.async_abort(reason="app_updated")
+            if await coordinator.github.repository_id() != coordinator.repository_id:
+                raise ManagerError("repository_changed")
             raw = await coordinator.github.archive(candidate.sha)
-            packages = await self.hass.async_add_executor_job(read_packages, raw, coordinator.domain)
-            permissions = packages[coordinator.domain].permissions
-            self._reviewed = (candidate.sha, permissions)
+            packages = await self.hass.async_add_executor_job(read_packages, raw)
+            domains = self.config_entry.data[CONF_PACKAGES]
+            if not set(domains) <= packages.keys():
+                raise ManagerError("integration_missing")
+            permissions = _summary(packages, domains, candidate)["permissions"]
+            self._reviewed = (candidate.sha, _access(packages, domains))
         except ManagerError as err:
             return self.async_abort(reason=err.key)
         return self.async_show_form(
@@ -476,7 +691,7 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
         """Confirm a rollback to the local previous version."""
         coordinator = self.config_entry.runtime_data
         data = coordinator.data
-        if data.previous is None:
+        if not data.previous:
             return self.async_abort(reason="rollback_unavailable")
         if user_input is not None and user_input[_CONFIRM]:
             try:
@@ -489,14 +704,14 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="rollback",
             data_schema=vol.Schema({vol.Required(_CONFIRM, default=False): bool}),
-            description_placeholders={"version": data.previous.label},
+            description_placeholders={"version": next(iter(data.previous.values())).label},
         )
 
     async def async_step_resume(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Resume checks after a rollback."""
         coordinator = self.config_entry.runtime_data
         try:
-            await coordinator.async_resume(coordinator.data.installed)
+            await coordinator.async_resume(coordinator.data)
         except ManagerError as err:
             return self.async_abort(reason=err.key)
         return self.async_abort(reason="resumed")
