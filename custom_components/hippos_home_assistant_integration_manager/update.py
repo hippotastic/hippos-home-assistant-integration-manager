@@ -31,13 +31,18 @@ class IntegrationUpdate(CoordinatorEntity[ManagerCoordinator], UpdateEntity):
     def installed_version(self) -> str:
         """Return the release or branch label installed on disk."""
         data = self.coordinator.data
+        if data.version and not data.pending:
+            return data.version
         versions = {item.label for item in data.installed.values()}
         if len(versions) == 1 and not data.pending:
             return next(iter(versions))
         packages = self.coordinator.config_entry.data[CONF_PACKAGES]
         if data.pending:
-            target = self.coordinator.config_entry.data[CONF_PENDING]["sha"]
-            complete = sum(item.sha == target for item in data.installed.values())
+            target = self.coordinator.config_entry.data[CONF_PENDING]
+            complete = sum(
+                item.sha == (target["packages"][domain]["sha"] if "packages" in target else target["sha"])
+                for domain, item in data.installed.items()
+            )
             return f"{complete}/{len(packages)}"
         return " / ".join(sorted(versions))
 

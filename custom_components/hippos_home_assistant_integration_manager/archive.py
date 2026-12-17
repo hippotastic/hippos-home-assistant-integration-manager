@@ -26,6 +26,17 @@ _MAX_FILE = 24 * 1024 * 1024
 _MAX_MANIFEST = 64 * 1024
 
 
+def _content_hash(files: dict[str, bytes]) -> str:
+    """Hash the validated build inputs before adding manager-specific metadata."""
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        # Frame names and contents separately, independent of ZIP order or timestamps.
+        for value in (path.encode(), files[path]):
+            digest.update(len(value).to_bytes(8, "big"))
+            digest.update(value)
+    return digest.hexdigest()
+
+
 def read_packages(contents: bytes, domain: str | None = None) -> dict[str, Package]:
     """Read ordinary files under an integration's directory or the repository root."""
     # zipfile allocates the index eagerly, before we can count its members.
@@ -80,7 +91,7 @@ def read_packages(contents: bytes, domain: str | None = None) -> dict[str, Packa
                     if any(part.casefold() in {MARKER, "__pycache__", ".git"} for part in relative):
                         raise ManagerError("unsafe_archive")
                     files[PurePosixPath(*relative).as_posix()] = archive.read(member)
-                packages[integration] = Package(integration, name, version, files)
+                packages[integration] = Package(integration, name, version, files, content_hash=_content_hash(files))
             if ("repository.yaml",) in paths or ("repository.json",) in paths:
                 for parts, info in paths.items():
                     if len(parts) != 2 or parts[1] not in {"config.yaml", "config.json", "config.yml"}:
@@ -246,4 +257,4 @@ def _app(archive: ZipFile, paths: dict, parts: tuple[str, ...], info: ZipInfo) -
     if "Dockerfile" not in files and not config.get("image"):
         raise ManagerError("invalid_manifest")
     permissions = json.dumps(rights, sort_keys=True, ensure_ascii=True)
-    return Package(f"app.{slug}", name, version, files, permissions)
+    return Package(f"app.{slug}", name, version, files, permissions, _content_hash(files))

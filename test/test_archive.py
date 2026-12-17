@@ -20,6 +20,17 @@ class ArchiveTests(TestCase):
         self.assertEqual(package.files["blueprints/automation/example.yaml"], b"1.0.0")
         self.assertEqual(len(package.files), 3)
 
+    def test_content_hash_uses_framed_relative_paths_and_bytes_in_sorted_order(self):
+        folder = f"example-owner-example-repository-abcdef0/custom_components/{DOMAIN}"
+        files = ((f"{folder}/a", "bc"), (f"{folder}/z", ""))
+        moved = ((f"{folder}/ab", "c"), (f"{folder}/z", ""))
+        package = read_packages(make_archive("1.0.0", files))[DOMAIN]
+        reordered = read_packages(make_archive("1.0.0", files[::-1]))[DOMAIN]
+        renamed = read_packages(make_archive("1.0.0", moved))[DOMAIN]
+        self.assertEqual(len(package.content_hash), 64)
+        self.assertEqual(package.content_hash, reordered.content_hash)
+        self.assertNotEqual(package.content_hash, renamed.content_hash)
+
     def test_supports_component_at_repository_root(self):
         package = read_packages(make_archive("1.0.0", root_layout=True))[DOMAIN]
         self.assertIn("__init__.py", package.files)

@@ -35,6 +35,8 @@ from .archive import read_packages
 from .const import (
     CONF_AUTO_INSTALL,
     CONF_BRANCH,
+    CONF_CONTENT,
+    CONF_PREVIOUS,
     CONF_PACKAGES,
     CONF_PENDING,
     CONF_INTERVAL,
@@ -46,7 +48,8 @@ from .const import (
     INTERVALS,
 )
 from .coordinator import (
-    ManagerEntry, UpdateData, async_apply_packages, async_inventory, async_preflight, pending_revision,
+    ManagerEntry, UpdateData, async_apply_packages, async_baseline, async_inventory, async_preflight,
+    package_revision,
 )
 from .github import GitHub, normalize_branch
 from .ha import async_change_installation, ensure_marketplace_released, marketplace_owner
@@ -196,16 +199,18 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 if self._preview != inventory:
                     raise ManagerError("installation_changed")
                 approved = _access(self._packages, self._domains)
+                target = package_revision(self._revision, fresh, self._domains)
+                self._packages = _available(fresh)
                 await async_preflight(
                     self.hass, self._repository_id, self._revision, fresh, inventory, approvals=approved
                 )
                 try:
                     await async_apply_packages(
-                        self.hass, self._repository_id, self._revision, fresh, inventory, approvals=approved
+                        self.hass, self._repository_id, self._revision, fresh, inventory, target, approvals=approved
                     )
                 except ManagerError:
                     # Keep an entry with an actionable retry when a later package fails.
-                    return self._create_installation_entry(pending=pending_revision(self._revision))
+                    return self._create_installation_entry(pending=target)
         except ManagerError as err:
             return self.async_abort(reason=err.key)
         return self._create_installation_entry()
@@ -226,6 +231,7 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 package = (await self._async_packages(self._domain))[self._domain]
                 installer = AppInstaller(self.hass, self._domain, self._repository_id)
                 await installer.install(package, self._revision, None, approved=permissions)
+                self._packages[self._domain] = replace(package, files={})
             except ManagerError as err:
                 return self.async_abort(reason=err.key)
             return self._create_installation_entry()
@@ -283,6 +289,7 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                     integration_name=package.name,
                     first_install=not exists,
                 )
+                self._packages[self._domain] = replace(package, files={})
             except ManagerError as err:
                 return self.async_abort(reason=err.key)
             return self._create_installation_entry()
@@ -350,6 +357,8 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         if pending:
             data[CONF_PENDING] = pending
+        elif takeover is None:
+            data[CONF_CONTENT] = package_revision(self._revision, self._packages, self._domains)
         if takeover is not None:
             data[CONF_MARKETPLACE_TAKEOVER] = takeover
         return self.async_create_entry(
@@ -512,9 +521,9 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
             if preview != [(e.entry_id, e.modified_at) for e in _entries(self.hass, repository_id)]:
                 return self.async_abort(reason="installation_changed")
             # Save the union first so a restart between removals never drops a package.
-            self.hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_PACKAGES: domains}
-            )
+            merged = {**entry.data, CONF_PACKAGES: domains}
+            merged.pop(CONF_PREVIOUS, None)
+            self.hass.config_entries.async_update_entry(entry, data=merged)
             for other in entries:
                 if other is not entry:
                     await self.hass.config_entries.async_remove(other.entry_id)
@@ -578,6 +587,7 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
                     or CONF_PENDING in entry.data or coordinator.data.paused):
                 return self.async_abort(reason="installation_changed")
             updated = {**entry.data, CONF_PACKAGES: self._domains}
+            updated.pop(CONF_PREVIOUS, None)
             try:
                 if adding:
                     if await coordinator.github.repository_id() != coordinator.repository_id:
@@ -588,17 +598,23 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
                     inventory = await async_inventory(self.hass, coordinator.repository_id, self._domains)
                     if inventory != self._preview:
                         raise ManagerError("installation_changed")
+                    installed = {d: item for d, (_, item, _) in inventory.items() if item}
+                    content = await async_baseline(
+                        self.hass, coordinator.github, installed, entry.data.get(CONF_CONTENT, {})
+                    )
+                    target = package_revision(self._revision, packages, self._domains, content)
                     await async_preflight(
                         self.hass, coordinator.repository_id, self._revision, packages, inventory,
-                        approvals=approved,
+                        approvals=approved, target=target,
                     )
                     self.hass.config_entries.async_update_entry(
-                        entry, data={**updated, CONF_PENDING: pending_revision(self._revision)}
+                        entry, data={**updated, CONF_PENDING: target}
                     )
                     await async_apply_packages(
                         self.hass, coordinator.repository_id, self._revision, packages, inventory,
-                        approvals=approved,
+                        target, approvals=approved,
                     )
+                    updated[CONF_CONTENT] = target
             except ManagerError as err:
                 if CONF_PENDING in entry.data:
                     self.hass.config_entries.async_schedule_reload(entry.entry_id)
@@ -704,7 +720,7 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="rollback",
             data_schema=vol.Schema({vol.Required(_CONFIRM, default=False): bool}),
-            description_placeholders={"version": next(iter(data.previous.values())).label},
+            description_placeholders={"version": data.previous_version or next(iter(data.previous.values())).label},
         )
 
     async def async_step_resume(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

@@ -809,6 +809,134 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertIs(entry.state, ConfigEntryState.LOADED, entry.reason)
         return entry
 
+    def _content_archive(self, *, code="one", image="one", docs="one", version=FIRST.version):
+        root = "example-owner-example-repository-abcdef0"
+        return make_archive(version, (
+            (f"{root}/repository.yaml", "name: Example"),
+            (f"{root}/README.md", docs),
+            (f"{root}/custom_components/{TARGET}/asset.txt", code),
+            (f"{root}/demo/config.yaml",
+             f"name: Demo\nslug: demo\narch: [amd64]\nversion: '{FIRST.version}'\n"),
+            (f"{root}/demo/Dockerfile", f"FROM scratch\n# {image}"),
+        ))
+
+    async def test_branch_content_updates_keep_actual_builds_and_group_rollback(self):
+        api, staged, _ = self._supervisor()
+        archives = {
+            "a": self._content_archive(),
+            "b": self._content_archive(code="two"),
+            "c": self._content_archive(code="two", docs="two"),
+            "d": self._content_archive(code="two", image="two"),
+            "e": self._content_archive(code="three", image="three"),
+        }
+        self.archive.side_effect = lambda sha: archives[sha[0]]
+        self.latest.return_value = Revision(FIRST.sha, "main@aaaaaaaaaaaa", False)
+        entry = await self._mixed_setup("main")
+        entity = er.async_get(self.hass).async_get_entity_id("update", DOMAIN, entry.unique_id)
+        asset = self.target / "asset.txt"
+
+        # Upgrade an actual pre-hash entry with the next commit already on the branch.
+        legacy = dict(entry.data)
+        del legacy["content"]
+        self.hass.config_entries.async_update_entry(entry, data=legacy)
+        self.latest.return_value = Revision(SECOND.sha, "main@bbbbbbbbbbbb", False)
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.states.get(entity).state, "on")
+        await self.hass.services.async_call("update", "install", {"entity_id": entity}, blocking=True)
+        self.assertEqual(asset.read_text(), "two")
+        inode = asset.stat().st_ino
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        api.store.update_addon.assert_not_awaited()
+        self.assertEqual(api.addons.start_addon.await_count, 1)
+        state = self.hass.states.get(entity)
+        self.assertEqual(state.state, "off")
+        self.assertEqual(state.attributes["installed_version"], "main@bbbbbbbbbbbb")
+        self.assertEqual(state.attributes["packages"]["app.demo"], "main@aaaaaaaaaaaa")
+
+        manager = entry.runtime_data
+        self.latest.return_value = Revision("c" * 40, "main@cccccccccccc", False)
+        await manager.async_refresh()
+        self.assertEqual(self.hass.states.get(entity).state, "off")
+        self.assertEqual(manager.data.version, "main@cccccccccccc")
+        self.assertEqual(set(manager.data.previous), {TARGET})
+        count = self.archive.await_count
+        await manager.async_refresh()
+        self.assertEqual(self.archive.await_count, count)
+        api.store.update_addon.assert_not_awaited()
+
+        self.latest.return_value = Revision("d" * 40, "main@dddddddddddd", False)
+        await manager.async_refresh()
+        await self.hass.services.async_call("update", "install", {"entity_id": entity}, blocking=True)
+        self.assertEqual(asset.stat().st_ino, inode)
+        self.assertEqual(staged.version, "1.0.0-dddddddddddd")
+        self.assertEqual(set(manager.data.previous), {"app.demo"})
+        options = self.hass.config_entries.options
+        menu = await options.async_init(entry.entry_id)
+        rollback = await options.async_configure(menu["flow_id"], {"next_step_id": "rollback"})
+        self.assertEqual(rollback["description_placeholders"]["version"], "main@cccccccccccc")
+        result = await options.async_configure(rollback["flow_id"], {"confirm": True})
+        self.assertEqual(result["reason"], "rolled_back")
+        self.assertEqual(asset.stat().st_ino, inode)
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        self.assertTrue(manager.data.paused)
+        self.assertFalse(manager.data.pending)
+        self.latest.return_value = Revision("e" * 40, "main@eeeeeeeeeeee", False)
+        await manager.async_resume(manager.data)
+        await self.hass.services.async_call("update", "install", {"entity_id": entity}, blocking=True)
+        self.assertEqual(asset.read_text(), "three")
+        self.assertEqual(staged.version, "1.0.0-eeeeeeeeeeee")
+        await manager.async_rollback(manager.data)
+        self.assertEqual(asset.read_text(), "two")
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        self.assertFalse(manager.data.pending)
+
+    async def test_stable_integration_update_and_offline_rollback_leave_app_running(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = lambda sha: self._content_archive(
+            version=FIRST.version if sha == FIRST.sha else SECOND.version
+        )
+        entry = await self._mixed_setup()
+        manager = entry.runtime_data
+        self.latest.return_value = SECOND
+        await manager.async_refresh()
+        await manager.async_install()
+        self.assertEqual(manager.data.version, SECOND.version)
+        self.assertEqual(manager.data.installed[TARGET].sha, SECOND.sha)
+        self.assertEqual(manager.data.installed["app.demo"].sha, FIRST.sha)
+        self.archive.side_effect = ManagerError("cannot_connect")
+        await manager.async_rollback(manager.data)
+        self.assertEqual(manager.data.installed[TARGET].sha, FIRST.sha)
+        self.assertTrue(manager.data.paused)
+        self.assertFalse(manager.data.pending)
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        api.store.update_addon.assert_not_awaited()
+        self.assertEqual(api.addons.start_addon.await_count, 1)
+
+    async def test_retry_app_only_counts_unchanged_integration_after_reload(self):
+        api, staged, _ = self._supervisor()
+        self.archive.side_effect = lambda sha: self._content_archive(image=sha)
+        self.latest.return_value = Revision(FIRST.sha, "main@aaaaaaaaaaaa", False)
+        entry = await self._mixed_setup("main")
+        entity = er.async_get(self.hass).async_get_entity_id("update", DOMAIN, entry.unique_id)
+        inode = self.target.stat().st_ino
+        self.latest.return_value = Revision(SECOND.sha, "main@bbbbbbbbbbbb", False)
+        await entry.runtime_data.async_refresh()
+        install = api.store.update_addon.side_effect
+        api.store.update_addon.side_effect = TimeoutError
+        with self.assertRaisesRegex(ManagerError, "app_install_failed"):
+            await entry.runtime_data.async_install()
+        self.latest.return_value = Revision("c" * 40, "main@cccccccccccc", False)
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.states.get(entity).attributes["installed_version"], "1/2")
+        api.store.update_addon.side_effect = install
+        await self.hass.services.async_call("update", "install", {"entity_id": entity}, blocking=True)
+        self.assertEqual(staged.version, "1.0.0-bbbbbbbbbbbb")
+        self.assertEqual(self.target.stat().st_ino, inode)
+        self.assertEqual(self.hass.states.get(entity).state, "off")
+        self.assertFalse(entry.runtime_data.data.pending)
+
     async def test_repository_selection_permissions_update_and_rollback(self):
         api, staged, _ = self._supervisor()
         self.archive.side_effect = lambda sha: self._mixed_archive(

@@ -28,13 +28,14 @@ class Revision:
 
 @dataclass(frozen=True, slots=True)
 class Package:
-    """The validated, installable files for one integration."""
+    """The validated, installable files for one integration or app."""
 
     domain: str
     name: str
     version: str
     files: dict[str, bytes]
     permissions: str | None = None
+    content_hash: str = ""
 
 
 @dataclass(frozen=True, slots=True)

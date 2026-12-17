@@ -15,7 +15,7 @@ Requires Home Assistant 2026.11 or later. Open **Settings → Marketplace → Ad
 
 ### Manage packages together
 
-Open **Configure → Packages** to change the selection. Adding packages applies the reviewed revision to the selection, skipping packages already at that commit. Removing a package from the selection leaves it installed and stops managing its updates. Keep at least one package, or remove the manager entry to stop tracking the repository.
+Open **Configure → Packages** to change the selection. Adding packages applies the reviewed revision to the selection, skipping packages whose installed contents already match. Removing a package from the selection leaves it installed and stops managing its updates. Keep at least one package, or remove the manager entry to stop tracking the repository.
 
 If a previous release created several entries for the same repository, open **Configure → Merge entries** on the one to keep. Check the token source, branch and update preferences before confirming. This retains that entry's check button and update entity and removes the other manager entries and their entities. Check any automations that use them first. Installed apps, integrations and their own configuration entries stay in place.
 
@@ -30,7 +30,11 @@ The manager installs the selected `custom_components/<domain>/` tree. A reposito
 
 Each repository has one check button, one update entity and one version source. All selected packages and app permissions are checked before the first write. If an app requests changed access, use **Configure → Review update and app access** to inspect and approve the exact revision.
 
-Home Assistant applies each installation separately. After a partial failure the update entity shows progress such as `1/2` and lists the installed package versions in its attributes. Retry the update to finish the original commit, even if the development branch has advanced. A pending app installation may require another permission review. A shared rollback is available only when all selected packages have a matching retained revision.
+The manager compares a SHA-256 hash of each package's relative paths and file contents. An integration-only update leaves an unchanged app running. Changes outside the selected package directories, such as a repository README, advance the checked revision without offering an update. Files inside a package, including version changes, count toward its hash. The update entity shows the common repository revision and lists the actual installed builds under `packages`.
+
+For installations made before content tracking, the manager retrieves the original pinned commits to establish the hashes. If the original source is unavailable or the installation has no known commit, the manager cannot assume it is unchanged.
+
+Home Assistant applies each installation separately. After a partial failure the update entity shows progress such as `1/2` and lists the installed package versions in its attributes. Retry the update to finish the original commit, even if the development branch has advanced. A pending app installation may require another permission review. A shared rollback restores only the packages that changed. It requires a matching retained copy for each of those packages.
 
 The manager checks daily by default. Use **Check for updates** on the config entry for an immediate check. Install an offered revision in Home Assistant's update view. When a restart is needed to load the new code, open the repair and select **Restart**.
 
