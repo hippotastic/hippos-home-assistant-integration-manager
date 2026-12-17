@@ -1,5 +1,11 @@
 # hippos-home-assistant-integration-manager
 
+## 0.3.0
+
+### Minor Changes
+
+- 1d349dd: Select multiple integrations and local apps from a repository and manage them with one update entity. Merge older entries from Configure, review access before installing a shared revision and retry incomplete updates at the original commit.
+
 ## 0.2.1
 
 ### Patch Changes
