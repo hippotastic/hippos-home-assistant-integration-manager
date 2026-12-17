@@ -1,5 +1,11 @@
 # hippos-home-assistant-integration-manager
 
+## 0.3.1
+
+### Patch Changes
+
+- 297970c: Compare package contents across commits. Keep unchanged apps running during integration updates, skip updates outside selected packages, and preserve the original builds for retries and rollback.
+
 ## 0.3.0
 
 ### Minor Changes
