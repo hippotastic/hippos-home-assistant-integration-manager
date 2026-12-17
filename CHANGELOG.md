@@ -1,5 +1,11 @@
 # hippos-home-assistant-integration-manager
 
+## 0.2.0
+
+### Minor Changes
+
+- e90e932: Install local Supervisor apps from private GitHub repositories with explicit permission review. The manager starts a one-shot installer for each approved transfer. Existing integrations retain their current installation and update behavior.
+
 ## 0.1.8
 
 ### Patch Changes
