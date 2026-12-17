@@ -1,5 +1,11 @@
 # hippos-home-assistant-integration-manager
 
+## 0.2.1
+
+### Patch Changes
+
+- 71e1e1d: Show the manager's icon in the app list and on the App Installer page. Explain when the installer runs and why it normally stays stopped.
+
 ## 0.2.0
 
 ### Minor Changes
