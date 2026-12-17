@@ -14,9 +14,9 @@
         }
       },
       "select": {
-        "title": "Select an integration",
+        "title": "Select a package",
         "data": {
-          "integration": "Integration"
+          "integration": "Package"
         }
       },
       "confirm": {
@@ -49,6 +49,13 @@
         "title": "Take over from Marketplace",
         "description": "{integration} {version} is installed through {marketplace_repository}. Keep this version and its Home Assistant setup, and use {repository} for future updates.",
         "submit": "Migrate"
+      },
+      "confirm_app": {
+        "title": "Install local app",
+        "description": "{app} (local_{slug}) from {repository}, version {version}, commit {commit}.\n\nAdditional app settings and access\n\n```\n{permissions}\n```\n\nThe manager adds its public app repository and starts Hippo's App Installer with write access to all local app sources for this transfer. Only install trusted code.",
+        "data": {
+          "confirm": "Allow access and install"
+        }
       }
     },
     "error": {
@@ -110,7 +117,12 @@
       "persistent_directory_unsupported": "This repository needs to preserve files inside the integration directory.",
       "marketplace_ambiguous": "Several Marketplace repositories claim this integration. Resolve the conflicting installations before taking over.",
       "marketplace_busy": "The Marketplace is installing this integration. Try again after it finishes.",
-      "marketplace_save_failed": "Could not save the Marketplace handover. The existing integration files and setup are intact."
+      "marketplace_save_failed": "Could not save the Marketplace handover. The existing integration files and setup are intact.",
+      "supervisor_required": "Installing apps requires Supervisor.",
+      "installer_unavailable": "Check the Installer source, version and protection mode.",
+      "installer_rejected": "The local app transfer could not be verified.",
+      "app_install_failed": "Check the app status and Supervisor logs before retrying.",
+      "app_permissions": "Review the changed app permissions in the Manager entry options."
     }
   },
   "options": {
@@ -120,7 +132,8 @@
         "menu_options": {
           "settings": "Update settings",
           "rollback": "Restore previous version",
-          "resume": "Resume update checks"
+          "resume": "Resume update checks",
+          "review_app": "Review app update"
         }
       },
       "settings": {
@@ -136,9 +149,16 @@
       },
       "rollback": {
         "title": "Restore previous version",
-        "description": "Restore version {version} and pause updates until you resume them. Restart Home Assistant to load the restored code.",
+        "description": "Restore version {version} and pause updates. Apps require access to the previous GitHub commit. Integrations may require a Home Assistant restart.",
         "data": {
           "confirm": "Confirm rollback"
+        }
+      },
+      "review_app": {
+        "title": "Review app update",
+        "description": "App settings and access for commit {commit}\n\n```\n{permissions}\n```",
+        "data": {
+          "confirm": "Allow access and update"
         }
       }
     },
@@ -164,7 +184,28 @@
       "marketplace_owned": "The Marketplace still manages this integration. Resolve its ownership before continuing.",
       "marketplace_unavailable": "The Marketplace installation list is unavailable. Try again when the Marketplace is running.",
       "rollback_unavailable": "There is no previous managed version to restore.",
-      "unsafe_installation": "The installation directory or its saved metadata could not be trusted."
+      "unsafe_installation": "The installation directory or its saved metadata could not be trusted.",
+      "app_updated": "App updated.",
+      "supervisor_required": "Installing apps requires Supervisor.",
+      "installer_unavailable": "Check the Installer source, version and protection mode.",
+      "installer_rejected": "The local app transfer could not be verified.",
+      "app_install_failed": "Check the app status and Supervisor logs before retrying.",
+      "app_permissions": "Review the changed app permissions in the Manager entry options.",
+      "no_update": "No update is available to install.",
+      "invalid_manifest": "The integration needs a valid manifest and an __init__.py file.",
+      "invalid_archive": "GitHub did not return a readable ZIP archive.",
+      "unsafe_archive": "The archive contains an unsafe path, file type, or size.",
+      "integration_missing": "The archive does not contain the selected integration.",
+      "repository_changed": "The GitHub repository identity has changed.",
+      "invalid_token": "Enter a valid fine-grained GitHub personal access token.",
+      "repository_inaccessible": "The token cannot access this GitHub repository.",
+      "version_mismatch": "The version in the manifest must match the GitHub release tag.",
+      "domain_mismatch": "The manifest domain does not match the integration directory.",
+      "invalid_response": "GitHub returned an unexpected response.",
+      "rate_limited": "GitHub has limited requests. Try again later.",
+      "invalid_repository_metadata": "The repository contains an invalid hacs.json file.",
+      "invalid_release": "A stable release needs a tag such as v1.2.3 pointing to a commit.",
+      "download_too_large": "The GitHub response exceeds the download limit."
     }
   },
   "selector": {
@@ -316,6 +357,21 @@
     },
     "marketplace_save_failed": {
       "message": "Could not save the Marketplace handover. The existing integration files and setup are intact."
+    },
+    "supervisor_required": {
+      "message": "Installing apps requires Supervisor."
+    },
+    "installer_unavailable": {
+      "message": "Check the Installer source, version and protection mode."
+    },
+    "installer_rejected": {
+      "message": "The local app transfer could not be verified."
+    },
+    "app_install_failed": {
+      "message": "Check the app status and Supervisor logs before retrying."
+    },
+    "app_permissions": {
+      "message": "Review the changed app permissions in the Manager entry options."
     }
   }
 }

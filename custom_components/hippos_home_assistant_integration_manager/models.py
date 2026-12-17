@@ -34,6 +34,7 @@ class Package:
     name: str
     version: str
     files: dict[str, bytes]
+    permissions: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,3 +46,4 @@ class Installation:
     version: str
     label: str
     paused: bool = False
+    permissions: str | None = None

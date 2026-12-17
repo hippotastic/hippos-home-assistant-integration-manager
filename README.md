@@ -47,3 +47,13 @@ The token stays in the Home Assistant config entry. Protect the configuration di
 Custom integrations run with Home Assistant's privileges. Only install releases from maintainers you trust. GitHub [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) can lock published tags to their commits. A fine-grained token limits GitHub access to the selected repository when you configure it with the permissions above.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for validation and the release workflow.
+
+## Manage a private Supervisor app
+
+Use the same repository and token dialog on Home Assistant OS. A repository with a root `repository.yaml` or `repository.json` can contain one or more app folders. Each needs a Supervisor configuration, a three-part version and a Dockerfile or an image. If there are multiple packages, choose one. Review the commit, requested access and app settings before confirming. Configure the installed app under Settings → Apps before starting it.
+
+On the first transfer, the manager adds this public repository to the Supervisor store and installs Hippo's App Installer. It sends a one-time digest to the stopped helper via Supervisor options and the selected files via standard input. The helper exits after one request. It has write access to **all local app sources** while running. Keep protection mode enabled. It has no listening service, HA configuration mount, Docker socket or GitHub token. The installation refuses to take over existing local directories.
+
+The Supervisor builds or pulls the target app. The manager adds a commit suffix to its local version to distinguish development revisions. The manager checks GitHub and offers new versions through its update entity. Changed access requires an explicit review under the manager entry's options, including when automatic updates are enabled. App updates request an app backup. Rolling back app code needs the previous commit to remain downloadable. It does not roll back app data or configuration. Keep backups of your installation.
+
+Review the repository itself, including its Dockerfile, image sources and dependencies. Installing or automatically updating an app trusts its maintainers to supply executable code. A permission comparison cannot establish that the code is safe. Changes to trusted code can affect any resource that code can already access. Never put secrets into repository URLs, default options or source files.

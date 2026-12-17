@@ -1,18 +1,22 @@
 """Validate GitHub ZIP archives without extracting untrusted paths."""
 
+import hashlib
 from io import BytesIO
 import json
 from pathlib import PurePosixPath
+import re
 import stat
 import struct
 import unicodedata
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 import zlib
 
+import yaml
+
 from homeassistant.const import __version__ as HA_VERSION
 from packaging.version import InvalidVersion, Version
 
-from .const import DOMAIN_PATTERN, MARKER
+from .const import DOMAIN_PATTERN, MARKER, VERSION_PATTERN
 from .models import ManagerError, Package
 
 _MAX_ENTRIES = 5000
@@ -77,6 +81,17 @@ def read_packages(contents: bytes, domain: str | None = None) -> dict[str, Packa
                         raise ManagerError("unsafe_archive")
                     files[PurePosixPath(*relative).as_posix()] = archive.read(member)
                 packages[integration] = Package(integration, name, version, files)
+            if ("repository.yaml",) in paths or ("repository.json",) in paths:
+                for parts, info in paths.items():
+                    if len(parts) != 2 or parts[1] not in {"config.yaml", "config.json", "config.yml"}:
+                        continue
+                    if parts[0].startswith("."):
+                        continue
+                    package = _app(archive, paths, parts, info)
+                    if package.domain in packages:
+                        raise ManagerError("invalid_manifest")
+                    if domain is None or domain == package.domain:
+                        packages[package.domain] = package
             if not packages:
                 raise ManagerError("integration_missing")
         return packages
@@ -185,3 +200,50 @@ def _manifest(manifest: object) -> tuple[str, str, str]:
     except InvalidVersion:
         raise ManagerError("invalid_manifest") from None
     return domain, name, version
+
+
+def _app(archive: ZipFile, paths: dict, parts: tuple[str, ...], info: ZipInfo) -> Package:
+    """Parse once and give Supervisor the very same normalized document we reviewed."""
+    if info.file_size > _MAX_MANIFEST:
+        raise ManagerError("invalid_manifest")
+    raw = archive.read(info)
+    try:
+        # Even a small YAML file can expand to an unbounded graph through aliases.
+        if any(isinstance(t, (yaml.tokens.AnchorToken, yaml.tokens.AliasToken))
+               for t in yaml.scan(raw)):
+            raise ManagerError("invalid_manifest")
+        config = yaml.safe_load(raw)
+        if not isinstance(config, dict) or not all(isinstance(k, str) for k in config):
+            raise ManagerError("invalid_manifest")
+        encoded = json.dumps(config, allow_nan=False, sort_keys=True).encode()
+    except (yaml.YAMLError, TypeError, ValueError, RecursionError):
+        raise ManagerError("invalid_manifest") from None
+    slug, name, version = (config.get(k) for k in ("slug", "name", "version"))
+    if (not isinstance(slug, str) or not re.fullmatch("[a-z][a-z0-9_-]{0,53}", slug)
+            or not isinstance(name, str) or not name.strip() or not name.isprintable()
+            or len(name) > 128 or not isinstance(version, str)
+            or not VERSION_PATTERN.fullmatch(version)
+            or not isinstance(config.get("arch"), list)):
+        raise ManagerError("invalid_manifest")
+
+    # New Supervisor flags are security-sensitive until explicitly classified.
+    metadata = {"slug", "name", "description", "version", "url", "arch", "stage",
+                "homeassistant", "options", "schema", "ports_description", "panel_icon",
+                "panel_title", "webui", "timeout",
+                "init", "startup", "boot", "advanced", "translations"}
+    rights = {key: value for key, value in config.items() if key not in metadata}
+    files = {"config.json": encoded}
+    for path, member in paths.items():
+        if path[0] != parts[0] or path == parts:
+            continue
+        if (len(path) < 2 or path[-1].lower() in {"config.json", "config.yaml", "config.yml"}
+                or any(item.casefold() in {MARKER, ".git"} for item in path)):
+            raise ManagerError("unsafe_archive")
+        relative = "/".join(path[1:])
+        files[relative] = archive.read(member)
+        if relative == "apparmor.txt":
+            rights["AppArmor profile SHA-256"] = hashlib.sha256(files[relative]).hexdigest()
+    if "Dockerfile" not in files and not config.get("image"):
+        raise ManagerError("invalid_manifest")
+    permissions = json.dumps(rights, sort_keys=True, ensure_ascii=True)
+    return Package(f"app.{slug}", name, version, files, permissions)

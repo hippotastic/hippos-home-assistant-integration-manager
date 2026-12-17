@@ -663,3 +663,109 @@ class HomeAssistantTests(IsolatedAsyncioTestCase):
         self.assertEqual(coordinator.data.candidate, SECOND)
         await coordinator.async_refresh()
         self.assertEqual(coordinator.data.installed.sha, SECOND.sha)
+
+
+    async def test_app_select_review_install_update_and_rollback(self):
+        from io import BytesIO
+        import json
+        from types import SimpleNamespace
+        from app_installer.install import install
+        from test_apps import app_archive
+
+        self.hass.config.components.add("hassio")
+        helper = SimpleNamespace(
+            slug="abc_hippos_app_installer", version_latest="0.1.0", version="0.1.0",
+            state="stopped", repository="abc", installed=False, protected=True, stdin=True,
+            full_access=False, host_network=False, supervisor_api=False, homeassistant_api=False,
+            docker_api=False,
+        )
+        sources = []
+        store_apps = []
+        live = []
+        source_root = self.config / "local_apps"
+        source_root.mkdir()
+        staged = SimpleNamespace(slug="local_demo", repository="local")
+        api = Mock()
+        api.store.info = AsyncMock(return_value=SimpleNamespace(repositories=sources, addons=store_apps))
+        api.addons.list = AsyncMock(return_value=live)
+
+        async def add_repository(options):
+            sources.append(SimpleNamespace(slug="abc", source=options.repository))
+            store_apps.append(helper)
+
+        async def install_app(slug, options=None):
+            if slug == helper.slug:
+                helper.installed = True
+            else:
+                self.assertEqual(slug, staged.slug)
+                self.assertEqual(helper.state, "stopped")
+                staged.version = staged.version_latest
+                if not live:
+                    live.append(staged)
+
+        async def reload():
+            manifest = json.loads((source_root / "demo/config.json").read_bytes())
+            staged.version_latest = manifest["version"]
+            if staged not in store_apps:
+                store_apps.append(staged)
+
+        async def start(slug):
+            self.assertEqual(slug, helper.slug)
+            helper.state = "started"
+            helper.input = BytesIO()
+
+        async def stdin(slug, data):
+            self.assertEqual(slug, helper.slug)
+            helper.input.write(data + b"\n")
+            if data == b".":
+                helper.input.seek(0)
+                options = api.addons.set_addon_options.call_args.args[1]
+                await self.hass.async_add_executor_job(
+                    install, source_root, options.config["digest"], helper.input
+                )
+                helper.state = "stopped"
+
+        api.store.add_repository = AsyncMock(side_effect=add_repository)
+        api.store.install_addon = AsyncMock(side_effect=install_app)
+        api.store.update_addon = AsyncMock(side_effect=install_app)
+        api.store.reload = AsyncMock(side_effect=reload)
+        api.store.addon_info = AsyncMock(return_value=staged)
+        api.addons.addon_info = AsyncMock(side_effect=lambda slug: helper if slug == helper.slug else staged)
+        api.addons.set_addon_options = AsyncMock()
+        api.addons.start_addon = AsyncMock(side_effect=start)
+        api.addons.write_addon_stdin = AsyncMock(side_effect=stdin)
+        self.enterContext(patch(f"custom_components.{DOMAIN}.apps.get_supervisor_client", return_value=api))
+        self.archive.side_effect = lambda sha: (app_archive(FIRST.version) if sha == FIRST.sha
+                                                else app_archive(SECOND.version, "host_network: true\n"))
+        result = await self._start_flow()
+        self.assertEqual(result.get("step_id"), "confirm_app", result)
+        self.assertEqual(result["description_placeholders"]["permissions"], "{}")
+        self.assertFalse(sources)
+        flow = self.hass.config_entries.flow
+        result = await flow.async_configure(result["flow_id"], {"confirm": True})
+        self.assertEqual(result["type"], "create_entry", result)
+        entry = result["result"]
+        await self.hass.async_block_till_done()
+        self.assertIs(entry.state, ConfigEntryState.LOADED)
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        self.assertFalse(self.target.exists())
+        self.latest.return_value = SECOND
+        manager = entry.runtime_data
+        await manager.async_refresh()
+        with self.assertRaisesRegex(ManagerError, "app_permissions"):
+            await manager.async_install()
+        self.assertEqual(api.addons.start_addon.await_count, 1)
+        options = self.hass.config_entries.options
+        menu = await options.async_init(entry.entry_id)
+        preview = await options.async_configure(menu["flow_id"], {"next_step_id": "review_app"})
+        self.assertIn("host_network", preview["description_placeholders"]["permissions"])
+        updated = await options.async_configure(preview["flow_id"], {"confirm": True})
+        self.assertEqual(updated["reason"], "app_updated")
+        self.assertEqual(staged.version, "1.1.0-bbbbbbbbbbbb")
+        await manager.async_rollback(manager.data)
+        self.assertTrue(manager.data.installed.paused)
+        self.assertEqual(staged.version, "1.0.0-aaaaaaaaaaaa")
+        self.assertEqual(api.store.add_repository.await_count, 1)
+        self.assertEqual(api.addons.start_addon.await_count, 3)
+        self.assertEqual(api.addons.set_addon_options.call_args.args[1].config, {"digest": ""})
+        self.assertNotIn(TOKEN, repr(api.mock_calls))

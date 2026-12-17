@@ -1,0 +1,16 @@
+name: Hippo's App Installer
+slug: hippos_app_installer
+version: "0.1.0"
+description: Writes a single verified package for Hippo's Integration Manager.
+arch: [amd64, aarch64]
+boot: manual_only
+startup: application
+init: false
+stdin: true
+map:
+  - type: local_apps
+    read_only: false
+options:
+  digest: ""
+schema:
+  digest: str?

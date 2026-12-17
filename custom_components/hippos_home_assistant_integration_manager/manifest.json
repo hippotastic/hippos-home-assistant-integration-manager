@@ -2,6 +2,7 @@
   "domain": "hippos_home_assistant_integration_manager",
   "name": "Hippo's Integration Manager",
   "after_dependencies": [
+    "hassio",
     "marketplace"
   ],
   "categories": [

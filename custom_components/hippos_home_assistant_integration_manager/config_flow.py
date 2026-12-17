@@ -27,6 +27,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from .apps import AppInstaller
 from .archive import read_packages
 from .const import (
     CONF_AUTO_INSTALL,
@@ -86,10 +87,11 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._repository_id = await self._github.repository_id()
                 self._revision = await self._github.latest(self._branch)
                 packages = await self._async_packages()
+                self._permissions = {key: package.permissions for key, package in packages.items()}
                 self._integrations = {
                     domain: (package.name, package.version)
                     for domain, package in packages.items()
-                    if domain != DOMAIN
+                    if domain not in {DOMAIN, "app.hippos_app_installer"}
                 }
                 if not self._integrations:
                     raise ManagerError("protected_domain")
@@ -122,6 +124,8 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="integration_missing")
             await self.async_set_unique_id(self._domain)
             self._abort_if_unique_id_configured()
+            if self._permissions[self._domain] is not None:
+                return await self.async_step_confirm_app()
             return await self.async_step_confirm()
 
         return self.async_show_form(
@@ -138,6 +142,34 @@ class IntegrationManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                 }
             ),
+        )
+
+    async def async_step_confirm_app(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the exact revision and its requested Supervisor access before any writes."""
+        if "hassio" not in self.hass.config.components:
+            return self.async_abort(reason="supervisor_required")
+        permissions = self._permissions[self._domain]
+        name, version = self._integrations[self._domain]
+        if user_input and user_input.get(_CONFIRM):
+            try:
+                if await self._github.repository_id() != self._repository_id:
+                    raise ManagerError("repository_changed")
+                package = (await self._async_packages(self._domain))[self._domain]
+                installer = AppInstaller(self.hass, self._domain, self._repository_id)
+                await installer.install(package, self._revision, None, approved=permissions)
+            except ManagerError as err:
+                return self.async_abort(reason=err.key)
+            return self._create_installation_entry()
+        return self.async_show_form(
+            step_id="confirm_app",
+            data_schema=vol.Schema({vol.Required(_CONFIRM, default=False): bool}),
+            description_placeholders={
+                "repository": self._github.repository, "app": name, "version": version,
+                "slug": self._domain[4:], "commit": self._revision.sha[:12],
+                "permissions": permissions.replace(chr(96), r"\u0060"),
+            },
         )
 
     async def async_step_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -356,6 +388,8 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
         if self.config_entry.state is ConfigEntryState.LOADED:
             data = self.config_entry.runtime_data.data
             options = ["settings"]
+            if data.installed.permissions is not None and data.candidate is not None:
+                options.append("review_app")
             if data.previous is not None and data.previous.sha != data.installed.sha:
                 options.append("rollback")
             if data.installed.paused:
@@ -409,6 +443,33 @@ class IntegrationManagerOptionsFlow(OptionsFlowWithReload):
                 }
             ),
             errors=errors,
+        )
+
+    async def async_step_review_app(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Authorize only the displayed permissions and revision."""
+        coordinator = self.config_entry.runtime_data
+        candidate = coordinator.data.candidate
+        if candidate is None or coordinator.data.installed.permissions is None:
+            return self.async_abort(reason="no_update")
+        try:
+            if user_input and user_input.get(_CONFIRM):
+                await coordinator.async_install(reviewed=self._reviewed)
+                return self.async_abort(reason="app_updated")
+            raw = await coordinator.github.archive(candidate.sha)
+            packages = await self.hass.async_add_executor_job(read_packages, raw, coordinator.domain)
+            permissions = packages[coordinator.domain].permissions
+            self._reviewed = (candidate.sha, permissions)
+        except ManagerError as err:
+            return self.async_abort(reason=err.key)
+        return self.async_show_form(
+            step_id="review_app",
+            data_schema=vol.Schema({vol.Required(_CONFIRM, default=False): bool}),
+            description_placeholders={
+                "commit": candidate.sha[:12],
+                "permissions": permissions.replace(chr(96), r"\u0060"),
+            },
         )
 
     async def async_step_rollback(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

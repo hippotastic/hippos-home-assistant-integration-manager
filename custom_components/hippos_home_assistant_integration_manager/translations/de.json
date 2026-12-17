@@ -14,9 +14,9 @@
         }
       },
       "select": {
-        "title": "Integration auswählen",
+        "title": "Paket auswählen",
         "data": {
-          "integration": "Integration"
+          "integration": "Paket"
         }
       },
       "confirm": {
@@ -49,6 +49,13 @@
         "title": "Vom Marketplace übernehmen",
         "description": "{integration} {version} ist über {marketplace_repository} installiert. Übernimm diese Version mit ihrer bestehenden Home-Assistant-Einrichtung und verwende {repository} für künftige Updates.",
         "submit": "Migrieren"
+      },
+      "confirm_app": {
+        "title": "Lokale App installieren",
+        "description": "{app} (local_{slug}) aus {repository}, Version {version}, Commit {commit}.\n\nZusätzliche App-Einstellungen und Zugriffe\n\n```\n{permissions}\n```\n\nDer Manager fügt sein öffentliches App-Repository hinzu und startet Hippo’s App Installer für den Transfer mit Schreibzugriff auf alle lokalen App-Quellen. Installiere nur vertrauenswürdigen Code.",
+        "data": {
+          "confirm": "Zugriff erlauben und installieren"
+        }
       }
     },
     "error": {
@@ -110,7 +117,12 @@
       "persistent_directory_unsupported": "Dieses Repository benötigt ein dauerhaftes Verzeichnis innerhalb des Integrationsordners.",
       "marketplace_ambiguous": "Mehrere Marketplace-Repositories verwalten diese Integration. Kläre den Konflikt vor der Übernahme.",
       "marketplace_busy": "Der Marketplace installiert diese Integration gerade. Versuche es nach Abschluss erneut.",
-      "marketplace_save_failed": "Die Marketplace-Übernahme konnte nicht gespeichert werden. Die Integrationsdateien und die Einrichtung sind weiterhin vorhanden."
+      "marketplace_save_failed": "Die Marketplace-Übernahme konnte nicht gespeichert werden. Die Integrationsdateien und die Einrichtung sind weiterhin vorhanden.",
+      "supervisor_required": "Für Apps wird der Supervisor benötigt.",
+      "installer_unavailable": "Prüfe Quelle, Version und Schutzmodus des Installers.",
+      "installer_rejected": "Die Übertragung der lokalen App konnte nicht bestätigt werden.",
+      "app_install_failed": "Prüfe App-Status und Supervisor-Protokoll vor einem erneuten Versuch.",
+      "app_permissions": "Prüfe die geänderten Zugriffe in den Optionen des Manager-Eintrags."
     }
   },
   "options": {
@@ -120,7 +132,8 @@
         "menu_options": {
           "settings": "Update-Einstellungen",
           "rollback": "Vorherige Version wiederherstellen",
-          "resume": "Update-Prüfungen fortsetzen"
+          "resume": "Update-Prüfungen fortsetzen",
+          "review_app": "App-Update prüfen"
         }
       },
       "settings": {
@@ -136,9 +149,16 @@
       },
       "rollback": {
         "title": "Vorherige Version wiederherstellen",
-        "description": "Stelle Version {version} wieder her und pausiere Updates, bis du sie fortsetzt. Starte Home Assistant neu, um den wiederhergestellten Code zu laden.",
+        "description": "Version {version} wiederherstellen und Updates pausieren. Die App benötigt dafür Zugriff auf den vorherigen GitHub-Commit. Bei Integrationen kann ein Neustart von Home Assistant erforderlich sein.",
         "data": {
           "confirm": "Rollback bestätigen"
+        }
+      },
+      "review_app": {
+        "title": "App-Update prüfen",
+        "description": "App-Einstellungen und Zugriffe für Commit {commit}\n\n```\n{permissions}\n```",
+        "data": {
+          "confirm": "Zugriff erlauben und aktualisieren"
         }
       }
     },
@@ -164,7 +184,28 @@
       "marketplace_owned": "Der Marketplace verwaltet diese Integration noch. Kläre zuerst die Zuständigkeit.",
       "marketplace_unavailable": "Die Installationsliste ist nicht verfügbar. Versuche es erneut, sobald der Marketplace läuft.",
       "rollback_unavailable": "Es gibt keine vorherige verwaltete Version zur Wiederherstellung.",
-      "unsafe_installation": "Das Installationsverzeichnis oder seine gespeicherten Daten konnten nicht geprüft werden."
+      "unsafe_installation": "Das Installationsverzeichnis oder seine gespeicherten Daten konnten nicht geprüft werden.",
+      "app_updated": "App aktualisiert.",
+      "supervisor_required": "Für Apps wird der Supervisor benötigt.",
+      "installer_unavailable": "Prüfe Quelle, Version und Schutzmodus des Installers.",
+      "installer_rejected": "Die Übertragung der lokalen App konnte nicht bestätigt werden.",
+      "app_install_failed": "Prüfe App-Status und Supervisor-Protokoll vor einem erneuten Versuch.",
+      "app_permissions": "Prüfe die geänderten Zugriffe in den Optionen des Manager-Eintrags.",
+      "no_update": "Es steht kein Update zur Installation bereit.",
+      "invalid_manifest": "Die Integration benötigt ein gültiges Manifest und eine Datei __init__.py.",
+      "invalid_archive": "GitHub hat kein lesbares ZIP-Archiv geliefert.",
+      "unsafe_archive": "Das Archiv enthält einen unsicheren Pfad, Dateityp oder eine unzulässige Größe.",
+      "integration_missing": "Das Archiv enthält die ausgewählte Integration nicht.",
+      "repository_changed": "Die Identität des GitHub-Repositorys hat sich geändert.",
+      "invalid_token": "Gib einen gültigen Fine-grained Personal Access Token von GitHub ein.",
+      "repository_inaccessible": "Der Token hat keinen Zugriff auf dieses GitHub-Repository.",
+      "version_mismatch": "Die Version im Manifest muss dem GitHub-Release-Tag entsprechen.",
+      "domain_mismatch": "Die Domain im Manifest passt nicht zum Integrationsverzeichnis.",
+      "invalid_response": "GitHub hat eine unerwartete Antwort geliefert.",
+      "rate_limited": "GitHub hat die Anfragen begrenzt. Versuche es später erneut.",
+      "invalid_repository_metadata": "Das Repository enthält eine ungültige hacs.json-Datei.",
+      "invalid_release": "Ein stabiles Release benötigt ein Tag wie v1.2.3, das auf einen Commit verweist.",
+      "download_too_large": "Die GitHub-Antwort überschreitet das Download-Limit."
     }
   },
   "selector": {
@@ -316,6 +357,21 @@
     },
     "marketplace_save_failed": {
       "message": "Die Marketplace-Übernahme konnte nicht gespeichert werden. Die Integrationsdateien und die Einrichtung sind weiterhin vorhanden."
+    },
+    "supervisor_required": {
+      "message": "Für Apps wird der Supervisor benötigt."
+    },
+    "installer_unavailable": {
+      "message": "Prüfe Quelle, Version und Schutzmodus des Installers."
+    },
+    "installer_rejected": {
+      "message": "Die Übertragung der lokalen App konnte nicht bestätigt werden."
+    },
+    "app_install_failed": {
+      "message": "Prüfe App-Status und Supervisor-Protokoll vor einem erneuten Versuch."
+    },
+    "app_permissions": {
+      "message": "Prüfe die geänderten Zugriffe in den Optionen des Manager-Eintrags."
     }
   }
 }
